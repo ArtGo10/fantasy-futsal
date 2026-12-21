@@ -22,9 +22,20 @@ type LocalizableFixture = {
   homeClubName: string;
 };
 
+type LocalizableGameweekClub = {
+  clubId: string | null;
+  name: string;
+};
+
 type LocalizableGameweek = {
   name: string;
   number: number;
+  fixtureProfile?: {
+    hasBlankTeams: boolean;
+    isDoubleGameweek: boolean;
+    teamsWithBlank: LocalizableGameweekClub[];
+    teamsWithDouble: Array<LocalizableGameweekClub & { matchCount: number }>;
+  } | null;
 };
 
 type LocalizableTeamPick<TPlayer extends LocalizablePlayer> = {
@@ -1532,13 +1543,38 @@ export function localizeFantasyFixtures<
 export function localizeFantasyGameweeks<TGameweek extends LocalizableGameweek>(
   gameweeks: TGameweek[] | undefined,
   language: LanguageCode,
+  localizedClubs?: LocalizableClub[],
 ) {
   if (!gameweeks) return gameweeks;
 
-  return gameweeks.map((gameweek) => ({
-    ...gameweek,
-    name: getLocalizedGameweekName(gameweek, language),
-  }));
+  const clubsById = new Map(
+    (localizedClubs ?? []).map((club) => [club.id, club]),
+  );
+  const localizeProfileClub = <TClub extends LocalizableGameweekClub>(
+    club: TClub,
+  ) => {
+    const localizedName = club.clubId ? clubsById.get(club.clubId)?.name : null;
+    return {
+      ...club,
+      name: localizedName ?? getLocalizedClubName(club.name, language),
+    };
+  };
+
+  return gameweeks.map((gameweek) => {
+    const name = getLocalizedGameweekName(gameweek, language);
+    if (!gameweek.fixtureProfile) return { ...gameweek, name };
+
+    const profile = gameweek.fixtureProfile;
+    return {
+      ...gameweek,
+      name,
+      fixtureProfile: {
+        ...profile,
+        teamsWithBlank: profile.teamsWithBlank.map(localizeProfileClub),
+        teamsWithDouble: profile.teamsWithDouble.map(localizeProfileClub),
+      },
+    };
+  });
 }
 
 export function localizeFantasyTeam<

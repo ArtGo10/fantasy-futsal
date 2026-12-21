@@ -1,20 +1,26 @@
 import { makeFunctionReference, type FunctionReference } from "convex/server";
 import { v } from "convex/values";
 
+import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalAction, mutation, query } from "./_generated/server";
+import { action, internalAction, mutation, query, type QueryCtx } from "./_generated/server";
 import {
   getCurrentUser,
   getCurrentUserIfAuthenticated,
+  isAdminUser,
 } from "./authHelpers";
 
 declare const process: {
   env: Record<string, string | undefined>;
 };
 
+type GameweekPushTarget = { gameweekId: string; seasonSlug: string };
+type PushData = { kind: string } & Partial<GameweekPushTarget>;
+type PushDeliveryResult = { created: number; sent: number; skippedDuplicate: boolean; updated: number };
+
 type ExpoPushMessage = {
   body: string;
-  data: { kind: string };
+  data: PushData;
   sound: string;
   title: string;
   to: string;
@@ -32,11 +38,12 @@ type PushMessage = {
   body: string;
   kind: string;
   title: string;
+  target?: GameweekPushTarget;
 };
 
 type UserNotificationInput = {
   body: string;
-  data?: { kind: string };
+  data?: PushData;
   pushEventKey?: string;
   sentAt?: number;
   title: string;
@@ -227,6 +234,20 @@ const PUSH_NOTIFICATION_COPY: Record<
         `${gameweekName} zakończona. Punkty są już policzone, możesz sprawdzić wyniki.`,
     },
   },
+  team_of_gameweek: {
+    en: {
+      title: "Team of the gameweek",
+      body: (gameweekName) => `${gameweekName} · See the lineup that would have scored the most points.`,
+    },
+    uk: {
+      title: "Команда туру",
+      body: (gameweekName) => `${gameweekName} · Перегляньте склад, який набрав би найбільше очок.`,
+    },
+    pl: {
+      title: "Drużyna kolejki",
+      body: (gameweekName) => `${gameweekName} · Zobacz skład, który zdobyłby najwięcej punktów.`,
+    },
+  },
   test: {
     en: {
       title: "Fantasy Futsal",
@@ -275,6 +296,7 @@ function getLocalizedPushMessage(
     body: copy.body(label),
     kind: fallback.kind,
     title: leagueName ? `${leagueName}: ${copy.title}` : copy.title,
+    target: fallback.target,
   };
 }
 
@@ -301,14 +323,14 @@ const enabledExpoPushRecipientsForAllUsers = makeFunctionReference<
 >;
 const pushNotificationRecipientsWithoutUserNotification = makeFunctionReference<
   "query",
-  { legacyPushEventKeys?: string[]; pushEventKey: string },
+  { adminsOnly?: boolean; legacyPushEventKeys?: string[]; pushEventKey: string; seasonId?: Id<"fantasySeasons"> },
   ExpoPushRecipient[]
 >(
   "notificationInternals:pushNotificationRecipientsWithoutUserNotification",
 ) as unknown as FunctionReference<
   "query",
   "internal",
-  { legacyPushEventKeys?: string[]; pushEventKey: string },
+  { adminsOnly?: boolean; legacyPushEventKeys?: string[]; pushEventKey: string; seasonId?: Id<"fantasySeasons"> },
   ExpoPushRecipient[]
 >;
 
@@ -417,7 +439,7 @@ function createExpoMessages(
     sound: "default",
     title: message.title,
     body: message.body,
-    data: { kind: message.kind },
+    data: { kind: message.kind, ...message.target },
   }));
 }
 
@@ -457,7 +479,7 @@ function createNotificationRecordsForRecipients(
       type: message.kind,
       title: message.title,
       body: message.body,
-      data: { kind: message.kind },
+      data: { kind: message.kind, ...message.target },
       ...(pushEventKey ? { pushEventKey } : {}),
       sentAt,
     };
@@ -484,6 +506,16 @@ function toNotificationView(notification: {
   };
 }
 
+function unreadNotifications(ctx: QueryCtx, userId: Id<"users">, canSeeTeamOfGameweek: boolean) {
+  const unread = ctx.db.query("userNotifications").withIndex("by_user_read_at", (q) =>
+    q.eq("userId", userId).eq("readAt", null),
+  );
+  return (canSeeTeamOfGameweek
+    ? unread
+    : unread.filter((q) => q.neq(q.field("type"), "team_of_gameweek"))
+  ).collect();
+}
+
 export const listCurrentUserNotifications = query({
   args: {
     limit: v.optional(v.number()),
@@ -494,20 +526,18 @@ export const listCurrentUserNotifications = query({
       return { items: [], unreadCount: 0 };
     }
     const { user } = currentUser;
-
+    const canSeeTeamOfGameweek = isAdminUser(currentUser.identity, user);
     const limit = normalizeLimit(args.limit);
+    const itemsQuery = ctx.db
+      .query("userNotifications")
+      .withIndex("by_user_sent_at", (q) => q.eq("userId", user._id))
+      .order("desc");
     const [items, unreadItems] = await Promise.all([
-      ctx.db
-        .query("userNotifications")
-        .withIndex("by_user_sent_at", (q) => q.eq("userId", user._id))
-        .order("desc")
-        .take(limit),
-      ctx.db
-        .query("userNotifications")
-        .withIndex("by_user_read_at", (q) =>
-          q.eq("userId", user._id).eq("readAt", null),
-        )
-        .collect(),
+      (canSeeTeamOfGameweek
+        ? itemsQuery
+        : itemsQuery.filter((q) => q.neq(q.field("type"), "team_of_gameweek"))
+      ).take(limit),
+      unreadNotifications(ctx, user._id, canSeeTeamOfGameweek),
     ]);
 
     return {
@@ -524,12 +554,11 @@ export const currentUserNotificationSummary = query({
     if (!currentUser?.user) return { unreadCount: 0 };
     const { user } = currentUser;
 
-    const unreadItems = await ctx.db
-      .query("userNotifications")
-      .withIndex("by_user_read_at", (q) =>
-        q.eq("userId", user._id).eq("readAt", null),
-      )
-      .collect();
+    const unreadItems = await unreadNotifications(
+      ctx,
+      user._id,
+      isAdminUser(currentUser.identity, user),
+    );
 
     return { unreadCount: unreadItems.length };
   },
@@ -745,6 +774,7 @@ export const sendGameweekResultsReadyPushToAll = action({
 
 export const sendPushToAllUsersInternal = internalAction({
   args: {
+    bestSquadId: v.optional(v.id("fantasyBestGameweekSquads")),
     body: v.string(),
     data: v.optional(v.object({ kind: v.string() })),
     expectedGameweekDeadlineAt: v.optional(v.number()),
@@ -763,7 +793,7 @@ export const sendPushToAllUsersInternal = internalAction({
     title: v.string(),
     type: v.string(),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<PushDeliveryResult> => {
     if (automatedPushNotificationsAreDisabled()) {
       return { created: 0, sent: 0, skippedDuplicate: true, updated: 0 };
     }
@@ -774,6 +804,20 @@ export const sendPushToAllUsersInternal = internalAction({
       gameweek = await ctx.runQuery(gameweekPushState, {
         gameweekId: args.gameweekId,
       });
+    }
+
+    let seasonId: Id<"fantasySeasons"> | undefined;
+    let target: GameweekPushTarget | undefined;
+    if (args.bestSquadId) {
+      if (!args.gameweekId || !gameweek?.seasonSlug) {
+        return { created: 0, sent: 0, skippedDuplicate: false, updated: 0 };
+      }
+      seasonId = await ctx.runQuery(internal.teamOfGameweek.bestSquadPushSeason, {
+        bestSquadId: args.bestSquadId,
+        gameweekId: args.gameweekId,
+      }) ?? undefined;
+      if (!seasonId) return { created: 0, sent: 0, skippedDuplicate: false, updated: 0 };
+      target = { gameweekId: args.gameweekId, seasonSlug: gameweek.seasonSlug };
     }
 
     if (args.skipIfGameweekCompleted) {
@@ -817,8 +861,10 @@ export const sendPushToAllUsersInternal = internalAction({
     const recipients = await ctx.runQuery(
       pushNotificationRecipientsWithoutUserNotification,
       {
+        ...(args.bestSquadId || args.type === "team_of_gameweek" ? { adminsOnly: true } : {}),
         legacyPushEventKeys: args.legacyPushEventKeys,
         pushEventKey: args.key,
+        ...(seasonId ? { seasonId } : {}),
       },
     );
     const fallbackMessage = {
@@ -834,6 +880,7 @@ export const sendPushToAllUsersInternal = internalAction({
       seasonName: args.seasonName ?? gameweek?.seasonName ?? null,
       seasonShortName: args.seasonShortName ?? gameweek?.seasonShortName ?? null,
       seasonSlug: args.seasonSlug ?? gameweek?.seasonSlug ?? null,
+      target,
     };
     const messageForRecipient = (recipient: ExpoPushRecipient) =>
       getLocalizedPushMessage(recipient, fallbackMessage);

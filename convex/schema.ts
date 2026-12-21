@@ -2,16 +2,19 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 import {
+  bestGameweekSquadValidator,
   fantasyChipValidator,
   fantasyFixtureEventTypeValidator,
   fantasyFixtureSideValidator,
   fantasyFixtureStatusValidator,
   fantasyGameweekStatusValidator,
+  fantasyPlayerPositionValidator,
   fantasyPlayerStatusDetailsValidator,
   fantasyPlayerStoragePositionValidator,
   fantasyPlayerStatusValidator,
   fantasySeasonStatusValidator,
   fantasySquadRoleValidator,
+  gameweekMarketPlayerValidator,
 } from "./validators";
 
 export default defineSchema({
@@ -261,6 +264,7 @@ export default defineSchema({
     price: v.number(),
     status: fantasyPlayerStatusValidator,
     statusDetails: v.optional(fantasyPlayerStatusDetailsValidator),
+    statusUpdatedAt: v.optional(v.number()),
     suspensionGameweekNumbers: v.optional(v.array(v.number())),
     activeSuspensionGameweekNumbers: v.optional(v.array(v.number())),
     suspensionSourceEventIds: v.optional(
@@ -445,6 +449,54 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_user_season", ["userId", "seasonId"]),
 
+  fantasySeasonCups: defineTable({
+    seasonId: v.id("fantasySeasons"),
+    gameweekIds: v.array(v.id("fantasyGameweeks")),
+    seeds: v.array(v.union(v.id("fantasyTeams"), v.null())),
+    tieBreaks: v.array(v.boolean()),
+  }).index("by_season", ["seasonId"]),
+
+  fantasyChallengeEntries: defineTable({
+    seasonId: v.id("fantasySeasons"),
+    gameweekId: v.id("fantasyGameweeks"),
+    userId: v.id("users"),
+    managerName: v.string(),
+    cost: v.number(),
+    budget: v.number(),
+    picks: v.array(
+      v.object({
+        playerId: v.id("fantasyPlayers"),
+        rosterSlot: v.number(),
+        squadRole: fantasySquadRoleValidator,
+        isCaptain: v.boolean(),
+        isViceCaptain: v.boolean(),
+        clubId: v.id("fantasyClubs"),
+        displayName: v.string(),
+        firstName: v.optional(v.string()),
+        lastName: v.string(),
+        position: fantasyPlayerPositionValidator,
+        price: v.number(),
+      }),
+    ),
+    updatedAt: v.number(),
+  })
+    .index("by_season", ["seasonId"])
+    .index("by_gameweek", ["gameweekId"])
+    .index("by_user_gameweek", ["userId", "gameweekId"]),
+
+  fantasyChallengeResults: defineTable({
+    seasonId: v.id("fantasySeasons"),
+    gameweekId: v.id("fantasyGameweeks"),
+    userId: v.id("users"),
+    entryId: v.id("fantasyChallengeEntries"),
+    managerName: v.string(),
+    place: v.number(),
+    points: v.number(),
+  })
+    .index("by_season", ["seasonId"])
+    .index("by_gameweek_place", ["gameweekId", "place"])
+    .index("by_user", ["userId"]),
+
   fantasyPrivateLeagues: defineTable({
     seasonId: v.id("fantasySeasons"),
     ownerUserId: v.id("users"),
@@ -587,6 +639,22 @@ export default defineSchema({
     .index("by_team", ["fantasyTeamId"])
     .index("by_gameweek", ["gameweekId"])
     .index("by_team_gameweek", ["fantasyTeamId", "gameweekId"]),
+
+  fantasyBestGameweekSquads: defineTable({
+    seasonId: v.id("fantasySeasons"),
+    gameweekId: v.id("fantasyGameweeks"),
+    market: v.optional(v.object({
+      budget: v.number(),
+      players: v.array(gameweekMarketPlayerValidator),
+    })),
+    revision: v.number(),
+    requestedAt: v.optional(v.number()),
+    notifyAt: v.optional(v.number()),
+    failed: v.optional(v.boolean()),
+    result: v.optional(v.union(bestGameweekSquadValidator, v.null())),
+  })
+    .index("by_season", ["seasonId"])
+    .index("by_gameweek", ["gameweekId"]),
 
   fantasyPlayerGameweekStats: defineTable({
     seasonId: v.id("fantasySeasons"),

@@ -21,7 +21,10 @@ function load(path, mocks = {}) {
   );
   return result;
 }
-const { FANTASY_CHIPS, getChipSeasonPeriod } = load("../convex/fantasyChips.ts");
+const { FANTASY_CHIPS, getChipSeasonPeriod } = load("../convex/fantasyChips.ts", {
+  "./fantasySeasonCalendar": load("../convex/fantasySeasonCalendar.ts"),
+  "./fantasySquadScoring": load("../convex/fantasySquadScoring.ts"),
+});
 const { getTranslation } = load("../src/i18n/translations.ts");
 const { colors } = load("../src/theme/tokens.ts");
 const flattenStyle = value => Object.assign({}, ...(Array.isArray(value) ? value.filter(Boolean) : [value]));

@@ -20,7 +20,10 @@ function load(path, mocks = {}) {
   );
   return result;
 }
-const chips = load("../convex/fantasyChips.ts");
+const chips = load("../convex/fantasyChips.ts", {
+  "./fantasySeasonCalendar": load("../convex/fantasySeasonCalendar.ts"),
+  "./fantasySquadScoring": load("../convex/fantasySquadScoring.ts"),
+});
 const { getTransferSummary } = load(
   "../src/features/fantasy/utils/transferSummary.ts",
   {

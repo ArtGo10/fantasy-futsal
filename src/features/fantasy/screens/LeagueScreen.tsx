@@ -27,15 +27,24 @@ import { api } from "../../../lib/convexApi";
 import { styles } from "../../../styles";
 import { colors } from "../../../theme/tokens";
 import { BottomSheet } from "../components/BottomSheet";
+import { ChallengePanel } from "../components/ChallengePanel";
+import type { ChallengeMarketPlayer } from "../components/ChallengeSquadEditor";
 import { DesktopSelect } from "../components/DesktopSelect";
 import { FilterSelectButton, FilterSelectMenu } from "../components/FilterSelect";
 import { FilterResetButton } from "../components/FilterResetButton";
 import { GameweekTeamViewer } from "../components/GameweekTeamViewer";
+import { SeasonCupPanel } from "../components/SeasonCupPanel";
 import { FantasyScreenFrame } from "../FantasyScreenFrame";
 import { useFantasySeasonTheme } from "../utils/seasonThemeContext";
 
 const TOTAL_LEAGUE_SCOPE_ID = "total";
 const GLOBAL_LEAGUE_FILTER_ID = "global";
+const LEAGUE_SECTIONS = [
+  { id: "league", label: "league.scopeTitle" },
+  { id: "cup", label: "league.cup.title" },
+  { id: "challenge", label: "league.challenge.title" },
+] as const;
+type LeagueSection = (typeof LEAGUE_SECTIONS)[number]["id"];
 type LeagueScopeId = typeof TOTAL_LEAGUE_SCOPE_ID | Id<"fantasyGameweeks">;
 type LeagueFilterId =
   | typeof GLOBAL_LEAGUE_FILTER_ID
@@ -165,9 +174,11 @@ function getLeagueActionErrorMessage(
 
 export function LeagueScreen({
   canQueryPrivateData = true,
+  challengeMarket,
   clubs,
   currentFantasyTeamId,
   gameweeks,
+  isAdmin = false,
   onBottomTabsHiddenChange,
   onShellHeaderHiddenChange,
   privateLeagues,
@@ -175,6 +186,7 @@ export function LeagueScreen({
   teams,
 }: {
   canQueryPrivateData?: boolean;
+  challengeMarket?: ChallengeMarketPlayer[];
   clubs: FantasyClub[] | undefined;
   currentFantasyTeamId?: Id<"fantasyTeams"> | null;
   gameweeks: FantasyLeagueGameweek[] | undefined;
@@ -187,6 +199,9 @@ export function LeagueScreen({
 }) {
   const { language, t } = useI18n();
   const fantasyTheme = useFantasySeasonTheme();
+  const [selectedSection, setSection] = useState<LeagueSection>("league");
+  const canPreviewCompetitions = isAdmin && canQueryPrivateData;
+  const section = canPreviewCompetitions ? selectedSection : "league";
   const { width: windowWidth } = useWindowDimensions();
   const isDesktopWeb =
     Platform.OS === "web" && windowWidth >= WEB_DESKTOP_MIN_WIDTH;
@@ -623,11 +638,52 @@ export function LeagueScreen({
 
   return (
     <FantasyScreenFrame
-      kicker={t("league.kicker")}
+      kicker={t(section === "cup" ? "league.scope.global" : "league.kicker")}
       title={t("league.title")}
       scrollable={!(isDesktopWeb && selectedTeamId && !isLeagueManagerOpen)}
     >
-      {isLeagueManagerOpen ? (
+      {canPreviewCompetitions && !isNestedLeagueViewOpen && (
+        <View accessibilityRole="tablist" style={styles.seasonTableModeTabs}>
+          {LEAGUE_SECTIONS.map(({ id, label }) => {
+            const selected = section === id;
+            return (
+              <Pressable
+                key={id}
+                accessibilityRole="tab"
+                accessibilityState={{ selected }}
+                onPress={() => setSection(id)}
+                style={[
+                  styles.seasonTableModeButton,
+                  selected && styles.seasonTableModeButtonActive,
+                ]}
+              >
+                <Text style={[
+                  styles.seasonTableModeText,
+                  selected && styles.seasonTableModeTextActive,
+                ]}>
+                  {t(label)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+      {section === "cup" ? (
+        <SeasonCupPanel
+          key={seasonSlug}
+          seasonSlug={seasonSlug}
+          canQuery={canQueryPrivateData}
+          viewerTeamId={currentFantasyTeamId}
+        />
+      ) : section === "challenge" ? (
+        <ChallengePanel
+          key={seasonSlug}
+          canQuery={canQueryPrivateData}
+          clubs={clubs}
+          market={challengeMarket}
+          seasonSlug={seasonSlug}
+        />
+      ) : isLeagueManagerOpen ? (
         <>
           <View style={styles.teamWorkspaceHeader}>
             <Pressable

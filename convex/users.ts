@@ -696,6 +696,12 @@ async function deleteUserDataForUser(
   let deletedPrivateLeagueMemberships = 0;
   let deletedPrivateLeagues = 0;
   let deletedCrashReports = 0;
+  const [challengeEntries, challengeResults] = await Promise.all([
+    ctx.db.query("fantasyChallengeEntries").withIndex("by_user_gameweek", (q) => q.eq("userId", user._id)).collect(),
+    ctx.db.query("fantasyChallengeResults").withIndex("by_user", (q) => q.eq("userId", user._id)).collect(),
+  ]);
+  for (const result of challengeResults) await ctx.db.delete(result._id);
+  for (const entry of challengeEntries) await ctx.db.delete(entry._id);
   const fantasyTeams = await ctx.db
     .query("fantasyTeams")
     .withIndex("by_user", (q) => q.eq("userId", user._id))

@@ -108,10 +108,11 @@ test("Free Hit never restores before a complete snapshot exists", async () => {
 function fixture() {
   let serial = 0;
   let actor = "owner";
+  const reads = [];
   let tables = {
     users: [
-      { _id: "owner", clerkId: "owner", role: "admin" },
-      { _id: "other", clerkId: "other" },
+      { _id: "owner", clerkId: "owner", name: "Alex Owner", role: "admin" },
+      { _id: "other", clerkId: "other", name: "Borys Other" },
     ],
     fantasySeasons: [
       {
@@ -226,8 +227,10 @@ function fixture() {
       },
       query(table) {
         const conditions = [];
+        let index;
         const query = {
-          withIndex(_index, apply) {
+          withIndex(name, apply) {
+            index = name;
             const range = {
               eq(key, value) {
                 conditions.push((row) => row[key] === value);
@@ -249,6 +252,7 @@ function fixture() {
             return query;
           },
           async collect() {
+            reads.push(`${table}:${index}`);
             return clone(
               (tables[table] ?? []).filter((row) =>
                 conditions.every((test) => test(row)),
@@ -316,6 +320,7 @@ function fixture() {
     rows,
     get,
     run,
+    reads,
     play,
     cancel,
     save,
@@ -756,6 +761,328 @@ async function addCalendarFixture(f, scheduledAt, status = "scheduled") {
   });
 }
 
+function appearanceRow(playerId, side) {
+  return {
+    playerId,
+    side,
+    appeared: true,
+    goals: 0,
+    assists: 0,
+    yellowCards: 0,
+    redCards: 0,
+    ownGoals: 0,
+    penaltiesMissed: 0,
+    penaltiesSaved: 0,
+  };
+}
+
+function challengePicks(offset = 0) {
+  return [2, 3, 4, 5, 1, 6, 7, 8, 9, 10, 11, 12].map((player, index) => ({
+    playerId: `p${player + offset}`,
+    rosterSlot: index + 1,
+    isStarter: index < 5,
+    isCaptain: index === 0,
+    isViceCaptain: index === 1,
+  }));
+}
+
+function saveChallenge(f, picks, gameweekId = "gw2") {
+  return f.run(fantasy.saveGameweekChallenge, {
+    seasonSlug: "test-season",
+    gameweekId,
+    picks,
+  });
+}
+
+function viewChallenge(f, gameweekId) {
+  return fantasy.gameweekChallenge._handler(f.ctx, {
+    seasonSlug: "test-season",
+    gameweekId,
+  });
+}
+
+test("only Convex admins can read or write preview features while regular season statistics stay public", async () => {
+  const f = fixture();
+  const season = { seasonSlug: "test-season" };
+  const bestSquadArgs = { ...season, gameweekId: "gw1" };
+  await f.ctx.db.insert("fantasySeasonCups", {
+    seasonId: "season", gameweekIds: ["gw1"], seeds: ["team", null], tieBreaks: [true],
+  });
+  await f.ctx.db.insert("fantasyBestGameweekSquads", {
+    seasonId: "season", gameweekId: "gw1", result: { points: 100 },
+  });
+
+  for (const actor of [null, "other"]) {
+    f.actor(actor);
+    assert.equal(await fantasy.seasonCup._handler(f.ctx, season), null);
+    assert.equal(await viewChallenge(f), null);
+    assert.deepEqual(await fantasy.bestGameweekSquad._handler(f.ctx, bestSquadArgs), { status: "unavailable" });
+    await assert.rejects(saveChallenge(f, challengePicks()));
+    await assert.rejects(f.run(fantasy.requestBestGameweekSquad, bestSquadArgs));
+    assert.ok(await fantasy.seasonPlayerStatistics._handler(f.ctx, season));
+  }
+  assert.equal(f.rows("fantasyChallengeEntries").length, 0);
+
+  f.actor("owner");
+  assert.ok(await fantasy.seasonCup._handler(f.ctx, season));
+  assert.equal((await viewChallenge(f)).selected.id, "gw2");
+  assert.equal((await fantasy.bestGameweekSquad._handler(f.ctx, bestSquadArgs)).status, "ready");
+  await saveChallenge(f, challengePicks());
+  await f.run(fantasy.requestBestGameweekSquad, bestSquadArgs);
+});
+
+test("the weekly challenge uses the league's current gameweek and accepts only squad fields", async () => {
+  const f = fixture();
+  const args = JSON.parse(fantasy.saveGameweekChallenge.exportArgs()).value;
+  assert.deepEqual(Object.keys(args).sort(), [
+    "gameweekId",
+    "picks",
+    "seasonSlug",
+  ]);
+  assert.deepEqual(Object.keys(args.picks.fieldType.value.value).sort(), [
+    "isCaptain",
+    "isStarter",
+    "isViceCaptain",
+    "playerId",
+    "rosterSlot",
+  ]);
+  const league = () =>
+    fantasy.overview._handler(f.ctx, { seasonSlug: "test-season" });
+  assert.equal(
+    (await viewChallenge(f)).selected.deadlineAt,
+    (await league()).currentGameweek.deadlineAt,
+  );
+  await f.ctx.db.patch("gw2", { deadlineAt: undefined, startsAt: undefined });
+  assert.equal(
+    (await viewChallenge(f)).selected.id,
+    (await league()).currentGameweek.id,
+  );
+  assert.equal((await viewChallenge(f)).selected.deadlineAt, null);
+  await f.save();
+  await saveChallenge(f, challengePicks());
+  assert.equal((await viewChallenge(f)).entry.onTime, true);
+});
+
+test("the weekly challenge starts blank, supports complete squad changes and works without a league team", async () => {
+  const f = fixture();
+  await f.ctx.db.patch("other", { role: "admin" });
+  const originalTeam = f.get("team");
+  const originalPicks = f.rows("fantasySquadPicks");
+  f.actor("other");
+  assert.equal((await viewChallenge(f)).selected.id, "gw2");
+  assert.equal((await viewChallenge(f)).entry, null);
+  assert.equal((await viewChallenge(f, "gw3")).selected.id, "gw2");
+
+  const original = await saveChallenge(f, challengePicks());
+  const replaced = await saveChallenge(f, challengePicks(12));
+  assert.equal(replaced.id, original.id);
+  assert.equal(f.rows("fantasyChallengeEntries").length, 1);
+  const current = (await viewChallenge(f)).entry;
+  assert.equal(current.budget, 100);
+  assert.equal(current.cost, 60);
+  assert.deepEqual(
+    current.picks.map((pick) => pick.playerId),
+    challengePicks(12).map((pick) => pick.playerId),
+  );
+  assert.deepEqual(f.get("team"), originalTeam);
+  assert.deepEqual(f.rows("fantasySquadPicks"), originalPicks);
+  assert.equal(f.rows("fantasyTransfers").length, 0);
+  assert.equal(f.rows("fantasyTeamGameweekStates").length, 0);
+  assert.equal(f.rows("fantasyTeams").length, 1);
+
+  f.actor("owner");
+  assert.equal((await viewChallenge(f)).entry, null);
+  f.actor("other");
+  now = f.get("gw2").deadlineAt;
+  assert.equal((await viewChallenge(f, "gw2")).selected.editable, false);
+  await assert.rejects(
+    saveChallenge(f, challengePicks()),
+    /league.challenge.deadlinePassed/,
+  );
+  assert.equal((await viewChallenge(f)).selected.id, "gw3");
+  assert.equal((await viewChallenge(f)).entry, null);
+  await saveChallenge(f, challengePicks(), "gw3");
+  assert.deepEqual((await viewChallenge(f, "gw2")).entry, current);
+  assert.equal(f.rows("fantasyChallengeEntries").length, 2);
+});
+
+test("challenge squads enforce budget, positions, club quota, leadership and season", async () => {
+  const f = fixture();
+  const picks = challengePicks();
+  await assert.rejects(saveChallenge(f, picks.slice(0, -1)));
+  await assert.rejects(
+    saveChallenge(
+      f,
+      picks.map((pick, i) =>
+        i === 1 ? { ...pick, playerId: picks[0].playerId } : pick,
+      ),
+    ),
+    /twice/,
+  );
+  const wrongPositions = clone(picks);
+  [wrongPositions[4].playerId, wrongPositions[5].playerId] = [
+    wrongPositions[5].playerId,
+    wrongPositions[4].playerId,
+  ];
+  await assert.rejects(saveChallenge(f, wrongPositions));
+  await assert.rejects(
+    saveChallenge(
+      f,
+      picks.map((pick) => ({ ...pick, isCaptain: pick.rosterSlot === 10 })),
+    ),
+  );
+
+  await f.ctx.db.patch("p2", { price: 45.1 });
+  await assert.rejects(saveChallenge(f, picks), /team.builder.budgetExceeded/);
+  await f.ctx.db.patch("p2", { price: 45 });
+  const exactBudget = await saveChallenge(f, picks);
+  assert.equal(f.get(exactBudget.id).cost, 100);
+  await f.ctx.db.patch("p2", { clubId: "club1" });
+  await assert.rejects(saveChallenge(f, picks), /Maximum 3 players/);
+  await f.ctx.db.patch("p2", { clubId: "club0", seasonId: "other-season" });
+  await assert.rejects(saveChallenge(f, picks), /another season/);
+  await f.ctx.db.patch("p2", { seasonId: "season", status: "left" });
+  await assert.rejects(
+    saveChallenge(f, picks),
+    /league.challenge.playerUnavailable/,
+  );
+  await f.ctx.db.patch("season", { status: "completed" });
+  await assert.rejects(
+    saveChallenge(f, picks),
+    /league.challenge.deadlinePassed/,
+  );
+  assert.equal(f.rows("fantasyChallengeEntries").length, 1);
+  assert.equal(f.get(exactBudget.id).picks[0].playerId, "p2");
+});
+
+test("completed challenge rankings persist normal points, ties and match corrections", async () => {
+  const f = fixture();
+  await f.ctx.db.patch("other", { role: "admin" });
+  await f.ctx.db.insert("users", { clerkId: "third", name: "Cora Third", role: "admin" });
+  const picks = challengePicks();
+  [picks[4].playerId, picks[9].playerId] = [
+    picks[9].playerId,
+    picks[4].playerId,
+  ];
+  const ownerEntry = await saveChallenge(f, picks);
+  await f.play("tripleCaptain");
+  f.actor("other");
+  const otherEntry = await saveChallenge(f, picks);
+  f.actor("third");
+  const thirdEntry = await saveChallenge(f, challengePicks(12));
+  const firstKickoff = f.get("gw2").startsAt;
+  const first = await addCalendarFixture(f, firstKickoff);
+  const second = await addCalendarFixture(f, firstKickoff + HOUR);
+  now = firstKickoff + 2 * HOUR;
+  f.actor("owner");
+  const firstSheet = {
+    fixtureId: first,
+    gameweekId: "gw2",
+    scheduledAt: firstKickoff,
+    status: "completed",
+    homeScore: 2,
+    awayScore: 1,
+    rows: [
+      { ...appearanceRow("p3", "home"), goals: 1 },
+      { ...appearanceRow("p6", "away"), goals: 1 },
+    ],
+  };
+  await f.run(fantasy.saveAdminFixtureSheet, firstSheet);
+  assert.deepEqual((await viewChallenge(f, "gw2")).standings, []);
+  await f.run(fantasy.saveAdminFixtureSheet, {
+    ...firstSheet,
+    fixtureId: second,
+    scheduledAt: firstKickoff + HOUR,
+    homeScore: 1,
+    awayScore: 0,
+    rows: [{ ...appearanceRow("p1", "home"), goals: 1 }],
+  });
+  const finished = await viewChallenge(f, "gw2");
+  const playerPoints = (playerId) =>
+    f
+      .rows("fantasyPlayerGameweekStats")
+      .find((row) => row.playerId === playerId && row.gameweekId === "gw2")
+      ?.points ?? 0;
+  assert.equal(finished.selected.completed, true);
+  const expected = playerPoints("p3") * 2 + playerPoints("p6") / 2;
+  assert.ok(expected > 0);
+  assert.ok(playerPoints("p1") > 0);
+  const ranks = new Map(
+    finished.standings.map(({ id, place, points, isMine }) => [
+      id,
+      { place, points, isMine },
+    ]),
+  );
+  assert.deepEqual(ranks.get(ownerEntry.id), {
+    place: 1,
+    points: expected,
+    isMine: true,
+  });
+  assert.deepEqual(ranks.get(otherEntry.id), {
+    place: 1,
+    points: expected,
+    isMine: false,
+  });
+  assert.deepEqual(ranks.get(thirdEntry.id), {
+    place: 3,
+    points: 0,
+    isMine: false,
+  });
+  const resultIds = new Set(
+    f.rows("fantasyChallengeResults").map(({ _id }) => _id),
+  );
+  await f.run(fantasy.saveAdminFixtureSheet, {
+    ...firstSheet,
+    homeScore: 5,
+    rows: [...firstSheet.rows, { ...appearanceRow("p14", "home"), goals: 4 }],
+  });
+  const corrected = await viewChallenge(f, "gw2");
+  assert.equal(
+    corrected.standings.find((row) => row.id === thirdEntry.id).points,
+    playerPoints("p14") * 2,
+  );
+  assert.equal(
+    corrected.standings.find((row) => row.id === thirdEntry.id).place,
+    1,
+  );
+  assert.equal(
+    corrected.standings.find((row) => row.id === ownerEntry.id).place,
+    2,
+  );
+  assert.deepEqual(
+    new Set(f.rows("fantasyChallengeResults").map(({ _id }) => _id)),
+    resultIds,
+  );
+  assert.equal((await viewChallenge(f)).entry, null);
+});
+
+test("an earlier kickoff excludes entries saved after the revised challenge deadline", async () => {
+  const f = fixture();
+  await f.ctx.db.patch("other", { role: "admin" });
+  now = BASE - 2 * HOUR;
+  const { id: eligibleEntry } = await saveChallenge(f, challengePicks());
+  now = BASE;
+  f.actor("other");
+  await saveChallenge(f, challengePicks());
+  const match = await addCalendarFixture(f, BASE + DAY);
+  f.actor("owner");
+  await f.run(fantasy.saveAdminFixtureSheet, {
+    fixtureId: match,
+    gameweekId: "gw2",
+    scheduledAt: BASE - HALF_HOUR,
+    status: "completed",
+    homeScore: 1,
+    awayScore: 0,
+    rows: [{ ...appearanceRow("p2", "home"), goals: 1 }],
+  });
+  f.actor("other");
+  const view = await viewChallenge(f, "gw2");
+  assert.equal(view.entry.onTime, false);
+  assert.equal(view.standings.length, 1);
+  assert.equal(view.standings[0].id, eligibleEntry);
+  assert.equal(view.standings[0].place, 1);
+});
+
 test("calendar deadline follows the earliest active fixture, always one hour before kickoff", async () => {
   const f = fixture();
   const first = await addCalendarFixture(f, BASE + DAY);
@@ -786,19 +1113,29 @@ test("saving an earlier live match immediately makes the gameweek live and freez
   now = BASE;
   const first = await addCalendarFixture(f, BASE + DAY);
   await addCalendarFixture(f, BASE + DAY + HOUR);
+  await f.ctx.db.patch("p1", {
+    status: "injured",
+    statusDetails: { messageEn: "Knee injury", updatedAt: BASE - DAY },
+  });
 
   const result = await f.run(fantasy.saveAdminFixtureSheet, {
     fixtureId: first,
+    gameweekId: "gw2",
     scheduledAt: BASE - HOUR,
     status: "live",
     homeScore: 0,
     awayScore: 0,
-    rows: [],
+    rows: [appearanceRow("p1", "home")],
   });
   assert.equal(f.get("gw2").startsAt, BASE - HOUR);
   assert.equal(f.get("gw2").deadlineAt, BASE - 2 * HOUR);
   assert.equal(f.get("gw2").status, "live");
   assert.equal(result.refresh.skippedBeforeDeadline, undefined);
+  assert.equal(result.refresh.scoring.restoredPlayerAvailability, 1);
+  assert.equal(result.refresh.priceChanges.skippedGameweekIncomplete, true);
+  assert.ok(!f.reads.includes("fantasyPlayerGameweekStats:by_season"));
+  assert.equal(f.get("p1").status, "active");
+  assert.equal(f.get("p1").statusDetails, undefined);
   const snapshots = f.rows("fantasyGameweekSquadPicks");
   assert.equal(snapshots.length, 12);
   assert.ok(snapshots.every((row) => row.gameweekId === "gw2"));
@@ -810,21 +1147,178 @@ test("saving an earlier live match immediately makes the gameweek live and freez
   assert.equal(f.get("team").freeTransfers, 2);
 });
 
+test("saving the last match reuses fixture history and totals while applying statuses and deductions", async () => {
+  const f = fixture();
+  await f.ctx.db.insert("fantasyPointDeductions", {
+    seasonId: "season",
+    fantasyTeamId: "team",
+    points: 2,
+  });
+  await f.ctx.db.insert("fantasyTeamGameweekScores", {
+    seasonId: "season",
+    gameweekId: "removed-week",
+    fantasyTeamId: "team",
+    points: 5,
+    participated: true,
+  });
+  const kickoff = f.get("gw2").startsAt;
+  const fixtureId = await addCalendarFixture(f, kickoff);
+  await f.ctx.db.patch("gw3", { status: "upcoming" });
+  const future = await addCalendarFixture(f, f.get("gw3").startsAt);
+  await f.ctx.db.patch(future, { gameweekId: "gw3" });
+  now = kickoff + HOUR;
+  const result = await f.run(fantasy.saveAdminFixtureSheet, {
+    fixtureId,
+    gameweekId: "gw2",
+    status: "completed",
+    homeScore: 0,
+    awayScore: 1,
+    rows: [
+      { ...appearanceRow("p1", "home"), redCards: 1 },
+      { ...appearanceRow("p4", "away"), goals: 1 },
+    ],
+  });
+  assert.equal(result.refresh.completion.completed, true);
+  assert.equal(result.refresh.priceChanges.skippedGameweekIncomplete, false);
+  assert.equal(f.get("gw2").status, "completed");
+  assert.deepEqual(f.get("p1").activeSuspensionGameweekNumbers, [3]);
+  assert.equal(f.get("p2").status, "unknown");
+  const gameweekScore = f
+    .rows("fantasyTeamGameweekScores")
+    .find((score) => score.gameweekId === "gw2");
+  assert.equal(
+    gameweekScore.totalPointsAfterGameweek,
+    100 + gameweekScore.points,
+  );
+  assert.equal(f.get("team").totalPoints, 100 + gameweekScore.points + 5 - 2);
+  assert.equal(
+    f.reads.filter((query) => query === "fantasyFixtureLineups:by_season")
+      .length,
+    1,
+  );
+  assert.equal(
+    f.reads.filter((query) => query === "fantasyFixtureEvents:by_season")
+      .length,
+    1,
+  );
+  assert.equal(
+    f.reads.filter((query) => query === "fantasyTeamGameweekScores:by_team")
+      .length,
+    0,
+  );
+});
+
 test("saving a future reschedule updates the deadline without prematurely locking squads", async () => {
   const f = fixture();
   const first = await addCalendarFixture(f, BASE + DAY);
   await addCalendarFixture(f, BASE + 3 * DAY);
+  await f.ctx.db.patch("p1", { status: "doubtful", statusUpdatedAt: BASE - DAY });
   const result = await f.run(fantasy.saveAdminFixtureSheet, {
     fixtureId: first,
+    gameweekId: "gw2",
     scheduledAt: BASE + 2 * DAY,
     status: "scheduled",
-    rows: [],
+    rows: [appearanceRow("p1", "home")],
   });
   assert.equal(f.get("gw2").deadlineAt, BASE + 2 * DAY - HOUR);
   assert.equal(f.get("gw2").status, "open");
   assert.equal(result.refresh.skippedBeforeDeadline, true);
+  assert.equal(f.get("p1").status, "doubtful");
   assert.equal(f.rows("fantasyGameweekSquadPicks").length, 0);
   assert.equal(f.get("team").freeTransfers, 1);
+});
+
+test("match reports restore older unavailability and preserve newer injuries and card bans", async () => {
+  const f = fixture();
+  const first = await addCalendarFixture(f, BASE - HOUR);
+  const next = await addCalendarFixture(f, BASE + DAY);
+  await f.ctx.db.patch(next, { gameweekId: "gw3" });
+
+  await f.ctx.db.patch("p1", {
+    status: "unavailable",
+    statusUpdatedAt: BASE - DAY,
+    updatedAt: BASE,
+  });
+  await f.run(fantasy.updatePlayerStatus, {
+    seasonSlug: "test-season",
+    playerName: "Player 2",
+    status: "injured",
+  });
+  await f.ctx.db.patch("p3", { status: "left", statusUpdatedAt: BASE - DAY });
+  await f.ctx.db.patch("p4", { status: "suspended", statusUpdatedAt: BASE - DAY });
+  await f.ctx.db.patch("p5", { status: "injured", statusUpdatedAt: BASE - DAY });
+
+  const result = await f.run(fantasy.saveAdminFixtureSheet, {
+    fixtureId: first,
+    gameweekId: "gw2",
+    status: "completed",
+    homeScore: 0,
+    awayScore: 0,
+    rows: [
+      appearanceRow("p1", "home"),
+      appearanceRow("p2", "home"),
+      appearanceRow("p3", "home"),
+    ],
+  });
+  assert.equal(result.refresh.scoring.restoredPlayerAvailability, 1);
+  assert.equal(f.get("p1").status, "active");
+  assert.equal(f.get("p2").status, "injured");
+  assert.equal(f.get("p3").status, "left");
+
+  const card = await f.run(fantasy.upsertFixtureEvent, {
+    fixtureId: first,
+    playerId: "p4",
+    side: "away",
+    type: "red_card",
+  });
+  assert.equal(card.refresh.scoring.restoredPlayerAvailability, 1);
+  assert.equal(f.get("p4").status, "active");
+  assert.deepEqual(f.get("p4").activeSuspensionGameweekNumbers, [3]);
+  assert.equal(f.get("p5").status, "injured");
+
+  const rescored = await f.run(fantasy.recalculateGameweekScores, {
+    gameweekNumber: 2,
+    seasonSlug: "test-season",
+  });
+  assert.equal(rescored.restoredPlayerAvailability, 0);
+  assert.equal(f.get("p2").status, "injured");
+  assert.deepEqual(f.get("p4").activeSuspensionGameweekNumbers, [3]);
+});
+
+test("the cup draw at a deadline uses only teams with a full eligible squad", async () => {
+  const f = fixture();
+  const firstCupWeek = f.get("gw19");
+  now = firstCupWeek.deadlineAt;
+  for (const week of f.rows("fantasyGameweeks").filter((week) => week.number < 19)) {
+    await f.ctx.db.patch(week._id, { status: "completed" });
+  }
+  const team = f.get("team");
+  const picks = f.rows("fantasySquadPicks");
+  const eligible = [team._id];
+  for (const [label, pickCount, late] of [
+    ["Second", 12, false], ["Third", 12, false], ["Fourth", 12, false],
+    ["Partial", 11, false], ["Late", 12, true],
+  ]) {
+    const { _id, _creationTime, ...fields } = team;
+    const teamId = await f.ctx.db.insert("fantasyTeams", {
+      ...fields,
+      name: label,
+      userId: label,
+      createdAt: late ? now + 1 : team.createdAt,
+    });
+    for (const pick of picks.slice(0, pickCount)) {
+      const { _id, _creationTime, ...fields } = pick;
+      await f.ctx.db.insert("fantasySquadPicks", { ...fields, fantasyTeamId: teamId });
+    }
+    if (pickCount === 12 && !late) eligible.push(teamId);
+  }
+
+  await f.rollover();
+  const [cup] = f.rows("fantasySeasonCups");
+  assert.deepEqual(cup.gameweekIds, ["gw19", "gw20"]);
+  assert.deepEqual(new Set(cup.seeds), new Set(eligible));
+  await f.rollover();
+  assert.deepEqual(f.rows("fantasySeasonCups"), [cup]);
 });
 
 test("fixture upsert also synchronizes its gameweek deadline and live state", async () => {
