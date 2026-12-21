@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const test = require("node:test");
 const ts = require("typescript");
+const { getFunctionName } = require("convex/server");
 
 const originalLoader = require.extensions[".ts"];
 require.extensions[".ts"] = (module, filename) => {
@@ -23,6 +24,7 @@ const fantasy = require("../convex/fantasy.ts");
 const chips = require("../convex/fantasyChips.ts");
 const chipState = require("../convex/fantasyChipState.ts");
 const scheduling = require("../convex/gameweekScheduling.ts");
+const bestSquad = require("../convex/teamOfGameweek.ts");
 if (originalLoader) require.extensions[".ts"] = originalLoader;
 else delete require.extensions[".ts"];
 
@@ -109,6 +111,7 @@ function fixture() {
   let serial = 0;
   let actor = "owner";
   const reads = [];
+  const jobs = [];
   let tables = {
     users: [
       { _id: "owner", clerkId: "owner", name: "Alex Owner", role: "admin" },
@@ -199,7 +202,10 @@ function fixture() {
   const ctx = {
     auth: { getUserIdentity: async () => (actor ? { subject: actor } : null) },
     scheduler: {
-      runAfter: async () => "scheduled",
+      runAfter: async (delay, fn, args) => {
+        jobs.push({ delay, name: getFunctionName(fn), args });
+        return "scheduled";
+      },
       runAt: async () => "scheduled",
       cancel: async () => {},
     },
@@ -321,6 +327,7 @@ function fixture() {
     get,
     run,
     reads,
+    jobs,
     play,
     cancel,
     save,
@@ -1133,6 +1140,7 @@ test("saving an earlier live match immediately makes the gameweek live and freez
   assert.equal(result.refresh.skippedBeforeDeadline, undefined);
   assert.equal(result.refresh.scoring.restoredPlayerAvailability, 1);
   assert.equal(result.refresh.priceChanges.skippedGameweekIncomplete, true);
+  assert.ok(!f.jobs.some(({ name }) => name === "teamOfGameweek:calculate"));
   assert.ok(!f.reads.includes("fantasyPlayerGameweekStats:by_season"));
   assert.equal(f.get("p1").status, "active");
   assert.equal(f.get("p1").statusDetails, undefined);
@@ -1181,6 +1189,10 @@ test("saving the last match reuses fixture history and totals while applying sta
   assert.equal(result.refresh.completion.completed, true);
   assert.equal(result.refresh.priceChanges.skippedGameweekIncomplete, false);
   assert.equal(f.get("gw2").status, "completed");
+  const squadJobs = f.jobs.filter(({ name }) => name === "teamOfGameweek:calculate");
+  assert.equal(squadJobs.length, 1);
+  assert.equal(squadJobs[0].delay, 0);
+  assert.equal(f.get(squadJobs[0].args.squadId).gameweekId, "gw2");
   assert.deepEqual(f.get("p1").activeSuspensionGameweekNumbers, [3]);
   assert.equal(f.get("p2").status, "unknown");
   const gameweekScore = f
@@ -1206,6 +1218,46 @@ test("saving the last match reuses fixture history and totals while applying sta
       .length,
     0,
   );
+});
+
+test("the final fixture queues a stored team of the gameweek and the statistics query never starts it", async () => {
+  const f = fixture();
+  const kickoff = f.get("gw2").startsAt;
+  const first = await addCalendarFixture(f, kickoff);
+  const last = await addCalendarFixture(f, kickoff + HOUR);
+  now = kickoff + 2 * HOUR;
+  const sheet = {
+    gameweekId: "gw2",
+    status: "completed",
+    homeScore: 0,
+    awayScore: 1,
+    rows: [{ ...appearanceRow("p4", "away"), goals: 1 }],
+  };
+  const calculations = () =>
+    f.jobs.filter(({ name }) => name === "teamOfGameweek:calculate");
+  await f.run(fantasy.saveAdminFixtureSheet, { ...sheet, fixtureId: first });
+  assert.equal(calculations().length, 0);
+  await f.run(fantasy.saveAdminFixtureSheet, { ...sheet, fixtureId: last });
+  const [job] = calculations();
+  assert.equal(calculations().length, 1);
+  const args = { seasonSlug: "test-season", gameweekId: "gw2" };
+  assert.equal(
+    (await fantasy.bestGameweekSquad._handler(f.ctx, args)).status,
+    "pending",
+  );
+  assert.equal(calculations().length, 1);
+  await bestSquad.calculate._handler(
+    {
+      runQuery: (_fn, args) => bestSquad.calculationInput._handler(f.ctx, args),
+      runMutation: (_fn, args) => bestSquad.publish._handler(f.ctx, args),
+    },
+    job.args,
+  );
+  const ready = await fantasy.bestGameweekSquad._handler(f.ctx, args);
+  assert.equal(ready.status, "ready");
+  assert.equal(ready.squad.picks.length, 12);
+  assert.deepEqual(f.get(job.args.squadId).result, ready.squad);
+  assert.equal(calculations().length, 1);
 });
 
 test("saving a future reschedule updates the deadline without prematurely locking squads", async () => {

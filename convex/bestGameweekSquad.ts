@@ -127,8 +127,9 @@ export function findBestGameweekSquad<Id extends string>(
             active && !player.appeared && captain !== HAS_SCORING_CAPTAIN
               ? Math.min(2, captain + 1)
               : captain;
-          const points =
-            Math.round(player.points * 100) * (slot.multiplier * 2);
+          const points = active
+            ? Math.round(player.points * 100) * (slot.multiplier * 2)
+            : 0;
           for (const [cost, plan] of prices) {
             const nextCost = cost + Math.round(player.price * 10);
             if (nextCost > budgetUnits) continue;
@@ -191,6 +192,8 @@ export function findBestGameweekSquad<Id extends string>(
   }
 
   // The captain bonus can be zero even with negative scores, if both leaders missed the round.
+  // At equal points, the cheapest full squad also has the cheapest legal
+  // reserves for its selected active players.
   let best: { cost: number; plan: Plan<Id> } | null = null;
   const fullSquad = (slotStateCount - 1) * CAPTAIN_STATE_COUNT;
   for (const captain of [HAS_SCORING_CAPTAIN, 2]) {
@@ -235,7 +238,10 @@ export function findBestGameweekSquad<Id extends string>(
       id: player.id,
       role: slot.role,
       price: player.price,
-      points: player.points * slot.multiplier * (isCaptain ? 2 : 1),
+      points:
+        slot.role === "reserve"
+          ? 0
+          : player.points * slot.multiplier * (isCaptain ? 2 : 1),
       isCaptain: captain.player.id === player.id,
       isViceCaptain: viceCaptain?.player.id === player.id,
     })),

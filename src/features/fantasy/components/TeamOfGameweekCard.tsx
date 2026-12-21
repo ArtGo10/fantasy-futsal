@@ -1,7 +1,6 @@
 import type { Id } from "../../../../convex/_generated/dataModel";
-import { useMutation } from "convex/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useMemo, useState } from "react";
+import { StyleSheet, Text, View } from "react-native";
 
 import { LoadingBlock } from "../../../components/common/LoadingBlock";
 import { useSafeQuery } from "../../../hooks/useSafeQuery";
@@ -40,9 +39,6 @@ export function TeamOfGameweekCard({
   const [weekId, setWeekId] = useState(initialGameweekId);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [reserveOpen, setReserveOpen] = useState(false);
-  const [failedGameweekId, setFailedGameweekId] = useState<string>();
-  const [requestPending, setRequestPending] = useState(false);
-  const [expiredAttempt, setExpiredAttempt] = useState<number>();
   const completed = useMemo(
     () =>
       gameweeks
@@ -61,31 +57,6 @@ export function TeamOfGameweekCard({
   const view = useSafeQuery(api.fantasy.bestGameweekSquad, args ?? "skip", {
     fallback: { status: "failed" },
   });
-  const request = useMutation(api.fantasy.requestBestGameweekSquad);
-  const requestSquad = useCallback(async () => {
-    if (!args) return;
-    setFailedGameweekId(undefined);
-    setRequestPending(true);
-    try {
-      await request(args);
-    } catch {
-      setFailedGameweekId(args.gameweekId);
-    } finally {
-      setRequestPending(false);
-    }
-  }, [args, request]);
-  useEffect(() => {
-    if (view?.status === "new") void requestSquad();
-  }, [requestSquad, view?.status]);
-  const retryAt = view?.status === "pending" ? view.retryAt : null;
-  useEffect(() => {
-    if (retryAt === null) return;
-    const timer = setTimeout(
-      () => setExpiredAttempt(retryAt),
-      Math.max(0, retryAt - Date.now()),
-    );
-    return () => clearTimeout(timer);
-  }, [retryAt]);
 
   const clubsById = useMemo(
     () => new Map(clubs.map((club) => [club.id, club])),
@@ -95,10 +66,6 @@ export function TeamOfGameweekCard({
     maximumFractionDigits: 2,
   });
   const squad = view?.status === "ready" ? view.squad : null;
-  const failed =
-    view?.status === "failed" ||
-    failedGameweekId === week?.id ||
-    retryAt === expiredAttempt;
 
   function renderGroup(role: SquadRole) {
     return (
@@ -239,26 +206,21 @@ export function TeamOfGameweekCard({
         <Text style={styles.mutedText}>
           {t("season.bestSquad.unavailable")}
         </Text>
-      ) : failed && !requestPending ? (
-        <>
-          <Text style={styles.mutedText}>{t("season.bestSquad.failed")}</Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => void requestSquad()}
-            style={styles.secondaryButton}
-          >
-            <Text style={styles.secondaryButtonText}>
-              {t("season.bestSquad.retry")}
-            </Text>
-          </Pressable>
-        </>
-      ) : (
+      ) : view?.status === "failed" ? (
+        <Text style={styles.mutedText}>{t("season.bestSquad.failed")}</Text>
+      ) : view?.status === "new" ? (
+        <Text style={styles.mutedText}>
+          {t("season.bestSquad.notCalculated")}
+        </Text>
+      ) : view?.status === "pending" ? (
         <>
           <LoadingBlock />
           <Text style={styles.mutedText}>
             {t("season.bestSquad.calculating")}
           </Text>
         </>
+      ) : (
+        <LoadingBlock />
       )}
     </View>
   );

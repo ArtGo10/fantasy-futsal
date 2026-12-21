@@ -164,6 +164,54 @@ test("all 12 players must fit the budget and the three-per-club limit", () => {
   assert.equal(findBestGameweekSquad(players, slots, 95.5, 3), null);
 });
 
+test("the nine scoring slots get the best legal points with the cheapest compatible reserves", () => {
+  const slots = [
+    goalkeeper,
+    { ...starter, count: 4 },
+    { ...bench, count: 4 },
+    slot("reserve", "goalkeeper", 1, 0),
+    { ...reserve, count: 2 },
+  ];
+  const active = [
+    player("starter-gk", "a", "goalkeeper", 10, 18),
+    ...["a", "a", "b", "b", "b", "c", "d", "d"].map((club, index) =>
+      player(`active-${index}`, club, "universal", 9, 17 - index),
+    ),
+  ];
+  const market = [
+    ...active,
+    player("most-points", "e", "universal", 80, 100),
+    player("cheapest-gk-over-quota", "a", "goalkeeper", 1, 0, false),
+    player("cheapest-uni-over-quota", "b", "universal", 1, 0, false),
+    player("best-reserve-gk", "c", "goalkeeper", 3, 0, false),
+    player("best-reserve-uni-1", "c", "universal", 1.5, 0, false),
+    player("best-reserve-uni-2", "d", "universal", 2, 0, false),
+    player("higher-scoring-gk", "e", "goalkeeper", 5, 12),
+    player("higher-scoring-uni", "e", "universal", 5, 9),
+  ];
+  const result = findBestGameweekSquad(market, slots, 100, 3);
+  assert.equal(result.cost, 88.5);
+  assert.equal(result.points, 121);
+  assert.deepEqual(
+    result.picks
+      .filter((pick) => pick.role !== "reserve")
+      .map((pick) => pick.id)
+      .sort(),
+    active.map((p) => p.id).sort(),
+  );
+  const reserves = result.picks.filter((pick) => pick.role === "reserve");
+  assert.deepEqual(reserves.map((pick) => pick.id).sort(), [
+    "best-reserve-gk",
+    "best-reserve-uni-1",
+    "best-reserve-uni-2",
+  ]);
+  assert.ok(
+    reserves.every(
+      (pick) => pick.points === 0 && !pick.isCaptain && !pick.isViceCaptain,
+    ),
+  );
+});
+
 function database() {
   const gameweek = {
     _id: "week",
@@ -292,6 +340,22 @@ test("cutoff market survives price and club changes and stale jobs cannot publis
     await teamOfGameweek.bestSquadPushSeason._handler(ctx, pushArgs),
     null,
   );
+});
+
+test("failed calculations use bounded automatic retries without opening the page", async () => {
+  const { ctx, schedules, get, gameweek } = database();
+  gameweek.status = "completed";
+  await teamOfGameweek.scheduleBestGameweekSquad(ctx, gameweek, Date.now());
+  const first = schedules[0].args;
+  await teamOfGameweek.publish._handler(ctx, first);
+  assert.equal(get(first.squadId).failed, undefined);
+  assert.equal(schedules[1].name, "teamOfGameweek:calculate");
+  assert.equal(schedules[1].args.attempt, 1);
+  await teamOfGameweek.publish._handler(ctx, schedules[1].args);
+  assert.equal(schedules[2].args.attempt, 2);
+  await teamOfGameweek.publish._handler(ctx, schedules[2].args);
+  assert.equal(get(first.squadId).failed, true);
+  assert.equal(schedules.length, 3);
 });
 
 test("historical lineups use the recorded club and price and exclude later signings", async () => {

@@ -12,7 +12,7 @@ import {
   findBestGameweekSquad,
   type GameweekScoringSlot,
 } from "./bestGameweekSquad";
-import { chipRoleMultiplier } from "./fantasyChips";
+import { standardSquadRoleMultiplier } from "./fantasySquadScoring";
 import {
   FANTASY_GOALKEEPERS_PER_RESERVE_GROUP,
   FANTASY_GOALKEEPERS_PER_STARTING_GROUP,
@@ -36,40 +36,42 @@ const SLOTS: GameweekScoringSlot[] = [
     role: "starter",
     position: "goalkeeper",
     count: FANTASY_GOALKEEPERS_PER_STARTING_GROUP,
-    multiplier: chipRoleMultiplier("starter"),
+    multiplier: standardSquadRoleMultiplier("starter"),
   },
   {
     role: "starter",
     position: "universal",
     count: FANTASY_UNIVERSALS_PER_STARTING_GROUP,
-    multiplier: chipRoleMultiplier("starter"),
+    multiplier: standardSquadRoleMultiplier("starter"),
   },
   {
     role: "bench",
     position: "universal",
     count: FANTASY_UNIVERSALS_PER_BENCH_GROUP,
-    multiplier: chipRoleMultiplier("bench"),
+    multiplier: standardSquadRoleMultiplier("bench"),
   },
   {
     role: "reserve",
     position: "goalkeeper",
     count: FANTASY_GOALKEEPERS_PER_RESERVE_GROUP,
-    multiplier: chipRoleMultiplier("reserve"),
+    multiplier: standardSquadRoleMultiplier("reserve"),
   },
   {
     role: "reserve",
     position: "universal",
     count: FANTASY_UNIVERSALS_PER_RESERVE_GROUP,
-    multiplier: chipRoleMultiplier("reserve"),
+    multiplier: standardSquadRoleMultiplier("reserve"),
   },
 ];
 
 export const BEST_SQUAD_RETRY_AFTER_MS = 5 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const RETRY_DELAYS_MS = [30_000, 120_000];
 const jobArgs = {
   squadId: v.id("fantasyBestGameweekSquads"),
   revision: v.number(),
 };
+const calculationArgs = { ...jobArgs, attempt: v.optional(v.number()) };
 
 export function getBestSquadRecord(
   ctx: QueryCtx | MutationCtx,
@@ -320,12 +322,26 @@ export const calculationInput = internalQuery({
 
 export const publish = internalMutation({
   args: {
-    ...jobArgs,
+    ...calculationArgs,
     result: v.optional(v.union(bestGameweekSquadValidator, v.null())),
   },
   handler: async (ctx, args) => {
     const job = await getPendingJob(ctx, args);
     if (!job) return null;
+    const attempt = args.attempt ?? 0;
+    const retryDelay = RETRY_DELAYS_MS[attempt];
+    if (args.result === undefined && retryDelay !== undefined) {
+      await ctx.scheduler.runAfter(
+        retryDelay,
+        internal.teamOfGameweek.calculate,
+        {
+          squadId: args.squadId,
+          revision: args.revision,
+          attempt: attempt + 1,
+        },
+      );
+      return null;
+    }
     await ctx.db.patch(job.saved._id, {
       failed: args.result === undefined,
       result: args.result,
@@ -362,12 +378,12 @@ export const bestSquadPushSeason = internalQuery({
 });
 
 export const calculate = internalAction({
-  args: jobArgs,
+  args: calculationArgs,
   handler: async (ctx, args): Promise<null> => {
     try {
       const input = await ctx.runQuery(
         internal.teamOfGameweek.calculationInput,
-        args,
+        { squadId: args.squadId, revision: args.revision },
       );
       if (!input) return null;
       const { candidates, budget, estimated } = input;

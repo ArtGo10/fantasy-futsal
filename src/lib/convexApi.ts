@@ -67,9 +67,6 @@ export const api = {
     bestGameweekSquad: functionRef<
       GeneratedApi["fantasy"]["bestGameweekSquad"]
     >("fantasy:bestGameweekSquad"),
-    requestBestGameweekSquad: functionRef<
-      GeneratedApi["fantasy"]["requestBestGameweekSquad"]
-    >("fantasy:requestBestGameweekSquad"),
     cleanupAccidentalDevSeasonSeed: functionRef<
       GeneratedApi["fantasy"]["cleanupAccidentalDevSeasonSeed"]
     >("fantasy:cleanupAccidentalDevSeasonSeed"),
