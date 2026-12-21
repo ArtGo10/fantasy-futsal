@@ -20,7 +20,7 @@ function getEnvList(name: string) {
 }
 
 export function isAdminUser(
-  identity: Awaited<ReturnType<typeof requireIdentity>>,
+  identity: Pick<Awaited<ReturnType<typeof requireIdentity>>, "subject" | "email">,
   user: AppUser | null,
 ) {
   const adminEmails = getEnvList("ADMIN_EMAILS");
@@ -67,6 +67,11 @@ export async function getCurrentUser(ctx: QueryCtx | MutationCtx) {
   }
 
   return currentUser;
+}
+
+export async function getCurrentAdmin(ctx: QueryCtx | MutationCtx) {
+  const viewer = await getCurrentUserIfAuthenticated(ctx);
+  return viewer && isAdminUser(viewer.identity, viewer.user) ? viewer : null;
 }
 
 export async function requireAdmin(ctx: QueryCtx | MutationCtx) {

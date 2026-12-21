@@ -4,6 +4,10 @@ import { BellOff, BellRing, CheckCheck, ChevronLeft } from "lucide-react-native"
 
 import { LoadingBlock } from "../../../components/common/LoadingBlock";
 import { useSafeQuery } from "../../../hooks/useSafeQuery";
+import {
+  getTeamOfGameweekNotificationTarget,
+  type TeamOfGameweekNotificationTarget,
+} from "../../../hooks/usePushNotifications";
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { LanguageCode } from "../../../i18n/translations";
 import { api } from "../../../lib/convexApi";
@@ -26,7 +30,10 @@ function formatNotificationDate(value: number, language: LanguageCode) {
   }).format(new Date(value));
 }
 
-export function NotificationsScreen({ onBack }: { onBack: () => void }) {
+export function NotificationsScreen({ onBack, onOpenTeamOfGameweek }: {
+  onBack: () => void;
+  onOpenTeamOfGameweek: (target: TeamOfGameweekNotificationTarget) => void;
+}) {
   const { language, t } = useI18n();
   const fantasyTheme = useFantasySeasonTheme();
   const notifications = useSafeQuery(
@@ -118,10 +125,9 @@ export function NotificationsScreen({ onBack }: { onBack: () => void }) {
                 accessibilityRole="button"
                 key={notification.id}
                 onPress={() => {
-                  if (!isUnread) return;
-                  void markNotificationRead({
-                    notificationId: notification.id,
-                  });
+                  if (isUnread) void markNotificationRead({ notificationId: notification.id });
+                  const target = getTeamOfGameweekNotificationTarget(notification.data);
+                  if (target) onOpenTeamOfGameweek(target);
                 }}
                 style={[
                   styles.notificationCard,

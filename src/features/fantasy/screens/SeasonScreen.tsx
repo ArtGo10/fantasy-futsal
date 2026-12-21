@@ -37,6 +37,7 @@ import {
 } from "../components/PlayerDetailSheet";
 import { PlayerDetailScreen } from "../components/PlayerDetailScreen";
 import { TeamKitAvatar } from "../components/TeamKitAvatar";
+import { TeamOfGameweekCard } from "../components/TeamOfGameweekCard";
 import {
   getLocalizedClubName,
   localizeFantasyPlayer,
@@ -88,6 +89,9 @@ type FantasyClub = {
 type SeasonScreenProps = FixturesScreenProps & {
   clubs: FantasyClub[] | undefined;
   playerStatistics: SeasonPlayerStatistics | undefined;
+  seasonSlug: string | null;
+  bestSquadFocus?: { gameweekId: string };
+  isAdmin?: boolean;
 };
 
 type StandingFormItem = {
@@ -2141,17 +2145,22 @@ function SeasonStandings({
 }
 
 export function SeasonScreen({
+  bestSquadFocus,
   clubs,
   fixtures,
   gameweeks,
+  isAdmin = false,
   playerStatistics,
+  seasonSlug,
 }: SeasonScreenProps) {
   const { language, t } = useI18n();
   const fantasyTheme = useFantasySeasonTheme();
   const { width: windowWidth } = useWindowDimensions();
   const isDesktopWeb =
     Platform.OS === "web" && windowWidth >= WEB_DESKTOP_MIN_WIDTH;
-  const [activeSection, setActiveSection] = useState<SeasonSection>("calendar");
+  const [activeSection, setActiveSection] = useState<SeasonSection>(
+    isAdmin && bestSquadFocus ? "stats" : "calendar",
+  );
   const [selectedGameweekId, setSelectedGameweekId] = useState<string | null>(
     null,
   );
@@ -2376,10 +2385,18 @@ export function SeasonScreen({
             ) : null}
 
             {!isLoading && activeSection === "stats" ? (
-              <SeasonStats
-                clubs={activeClubs}
-                playerStatistics={playerStatistics}
-              />
+              <View style={styles.seasonStatsStack}>
+                {isAdmin && seasonSlug && (
+                  <TeamOfGameweekCard
+                    key={seasonSlug}
+                    clubs={clubs ?? []}
+                    gameweeks={sortedGameweeks}
+                    initialGameweekId={bestSquadFocus?.gameweekId}
+                    seasonSlug={seasonSlug}
+                  />
+                )}
+                <SeasonStats clubs={activeClubs} playerStatistics={playerStatistics} />
+              </View>
             ) : null}
           </>
         )}

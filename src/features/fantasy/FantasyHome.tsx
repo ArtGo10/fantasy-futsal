@@ -32,7 +32,11 @@ import { useCurrentUserBootstrap } from "../../hooks/useCurrentUserBootstrap";
 import { useDismissKeyboardOnChange } from "../../hooks/useDismissKeyboardOnChange";
 import { useSafeQuery } from "../../hooks/useSafeQuery";
 import { clearStoredLegalAcceptance } from "../../legal/legalAcceptanceStorage";
-import { useExpoPushTokenRegistration } from "../../hooks/usePushNotifications";
+import {
+  useExpoPushTokenRegistration,
+  useTeamOfGameweekPushResponse,
+  type TeamOfGameweekNotificationTarget,
+} from "../../hooks/usePushNotifications";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { TranslationKey } from "../../i18n/translations";
 import { api } from "../../lib/convexApi";
@@ -724,6 +728,9 @@ export function FantasyHome({
   const [foregroundRefreshNonce, setForegroundRefreshNonce] = useState(0);
   const [canShowAuthProblem, setCanShowAuthProblem] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [queuedBestSquad, setQueuedBestSquad] = useState<TeamOfGameweekNotificationTarget | null>(null);
+  const [bestSquadFocus, setBestSquadFocus] = useState<(TeamOfGameweekNotificationTarget & { version: number }) | null>(null);
+  useTeamOfGameweekPushResponse(setQueuedBestSquad);
   const [isAdminActionsOpen, setIsAdminActionsOpen] = useState(false);
   const [headerActionOverlay, setHeaderActionOverlay] =
     useState<HeaderActionOverlayConfig | null>(null);
@@ -982,8 +989,9 @@ export function FantasyHome({
     [fantasyFixtures, language, localizedFantasyClubs],
   );
   const localizedFantasyGameweeks = useMemo(
-    () => localizeFantasyGameweeks(fantasyGameweeks, language),
-    [fantasyGameweeks, language],
+    () =>
+      localizeFantasyGameweeks(fantasyGameweeks, language, localizedFantasyClubs),
+    [fantasyGameweeks, language, localizedFantasyClubs],
   );
   const localizedFantasyTeam = useMemo(
     () => localizeFantasyTeam(fantasyTeam, language, localizedFantasyClubs),
@@ -1425,6 +1433,17 @@ export function FantasyHome({
     [handleTabChange, selectedSeasonSlug, t],
   );
 
+  useEffect(() => {
+    if (!queuedBestSquad || !currentViewerAccessResolved || !userCanUsePrivateFeatures || !storedSeasonSlugLoaded || fantasySeasons === undefined) return;
+    const season = availableFantasySeasons.find((item) => item.slug === queuedBestSquad.seasonSlug);
+    setQueuedBestSquad(null);
+    if (!currentViewerIsAdmin || !season || season.isLocked) return;
+    handleSelectFantasySeason(season);
+    setIsNotificationsOpen(false);
+    setBestSquadFocus((current) => ({ ...queuedBestSquad, version: (current?.version ?? 0) + 1 }));
+    handleTabChange("season");
+  }, [availableFantasySeasons, currentViewerAccessResolved, currentViewerIsAdmin, fantasySeasons, handleSelectFantasySeason, handleTabChange, queuedBestSquad, storedSeasonSlugLoaded, userCanUsePrivateFeatures]);
+
   const handleOpenAdminActions = useCallback(() => {
     Keyboard.dismiss();
     setIsAdminActionsOpen(true);
@@ -1634,6 +1653,7 @@ export function FantasyHome({
     () => (
       <LeagueScreen
         canQueryPrivateData={shouldQueryPrivateData}
+        challengeMarket={localizedActiveClubFantasyPlayers}
         clubs={localizedFantasyClubs}
         currentFantasyTeamId={
           localizedFantasyTeam?.id
@@ -1653,6 +1673,7 @@ export function FantasyHome({
       currentUserProfile?.isAdmin,
       fantasyTeams,
       fantasyPrivateLeagues,
+      localizedActiveClubFantasyPlayers,
       localizedFantasyClubs,
       localizedFantasyGameweeks,
       localizedFantasyTeam?.id,
@@ -1713,17 +1734,25 @@ export function FantasyHome({
   const seasonScreen = useMemo(
     () => (
       <SeasonScreen
+        key={bestSquadFocus?.version ?? 0}
+        bestSquadFocus={bestSquadFocus?.seasonSlug === selectedSeasonSlug ? bestSquadFocus : undefined}
         clubs={localizedFantasyClubs}
         fixtures={localizedFantasyFixtures}
         gameweeks={localizedFantasyGameweeks}
+        isAdmin={shouldQueryPrivateData && currentViewerIsAdmin}
         playerStatistics={seasonPlayerStatistics}
+        seasonSlug={selectedSeasonSlug}
       />
     ),
     [
+      bestSquadFocus,
+      currentViewerIsAdmin,
       localizedFantasyClubs,
       localizedFantasyFixtures,
       localizedFantasyGameweeks,
       seasonPlayerStatistics,
+      selectedSeasonSlug,
+      shouldQueryPrivateData,
     ],
   );
   const profileScreen = useMemo(
@@ -2064,7 +2093,10 @@ export function FantasyHome({
   if (isNotificationsOpen) {
     return (
       <FantasySeasonThemeProvider season={activeFantasySeason}>
-        <NotificationsScreen onBack={() => setIsNotificationsOpen(false)} />
+        <NotificationsScreen
+          onBack={() => setIsNotificationsOpen(false)}
+          onOpenTeamOfGameweek={setQueuedBestSquad}
+        />
       </FantasySeasonThemeProvider>
     );
   }

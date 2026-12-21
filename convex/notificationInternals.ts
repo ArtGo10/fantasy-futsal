@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 
 import { internalMutation, internalQuery } from "./_generated/server";
+import { isAdminUser } from "./authHelpers";
 
 declare const process: {
   env: Record<string, string | undefined>;
@@ -16,8 +17,10 @@ type ExpoPushRecipient = {
 };
 
 type PushNotificationRecipientFilterArgs = {
+  adminsOnly?: boolean;
   legacyPushEventKeys?: string[];
   pushEventKey: string;
+  seasonId?: Id<"fantasySeasons">;
 };
 
 function normalizePreferredLanguage(
@@ -178,8 +181,10 @@ export const pushNotificationRecipientsForAllUsers = internalQuery({
 
 export const pushNotificationRecipientsWithoutUserNotification = internalQuery({
   args: {
+    adminsOnly: v.optional(v.boolean()),
     legacyPushEventKeys: v.optional(v.array(v.string())),
     pushEventKey: v.string(),
+    seasonId: v.optional(v.id("fantasySeasons")),
   },
   handler: async (
     ctx,
@@ -189,10 +194,14 @@ export const pushNotificationRecipientsWithoutUserNotification = internalQuery({
       args.pushEventKey,
       ...(args.legacyPushEventKeys ?? []),
     ].filter((key, index, keys) => key && keys.indexOf(key) === index);
-    const [users, tokens] = await Promise.all([
+    const seasonId = args.seasonId;
+    const [users, tokens, seasonTeams] = await Promise.all([
       ctx.db.query("users").collect(),
       ctx.db.query("pushNotificationTokens").collect(),
+      seasonId ? ctx.db.query("fantasyTeams")
+        .withIndex("by_season", (q) => q.eq("seasonId", seasonId)).collect() : null,
     ]);
+    const participants = seasonTeams && new Set(seasonTeams.map((team) => team.userId));
     const tokensByUserId = new Map<string, Set<string>>();
 
     for (const token of tokens) {
@@ -209,6 +218,8 @@ export const pushNotificationRecipientsWithoutUserNotification = internalQuery({
 
     const recipients: ExpoPushRecipient[] = [];
     for (const user of users) {
+      if (participants && !participants.has(user._id)) continue;
+      if (args.adminsOnly && !isAdminUser({ subject: user.clerkId }, user)) continue;
       let alreadyNotified = false;
       for (const pushEventKey of pushEventKeys) {
         const existingNotification = await ctx.db

@@ -1,3 +1,6 @@
+import { getConfiguredRegularSeasonLength } from "./fantasySeasonCalendar";
+import { standardSquadRoleMultiplier } from "./fantasySquadScoring";
+
 export const FANTASY_CHIPS = [
   "benchBoost",
   "tripleCaptain",
@@ -17,18 +20,12 @@ export type ChipCalendarGameweek = {
   deadlineAt?: number | null;
 };
 
-// Imported calendars may include playoff placeholders or only the first leg.
-const SEASON_CHIP_ROUNDS: Record<string, number> = {
-  "ukrainian-extra-league-2026-27": 18,
-  "polish-futsal-ekstraklasa-2026-27": 30,
-};
-
 export function getChipSeasonPeriod(
   gameweeks: readonly ChipCalendarGameweek[],
   seasonSlug?: string,
 ) {
   const sorted = [...gameweeks].sort((a, b) => a.number - b.number);
-  const seasonRounds = seasonSlug ? SEASON_CHIP_ROUNDS[seasonSlug] : undefined;
+  const seasonRounds = getConfiguredRegularSeasonLength(seasonSlug);
   if (seasonRounds) {
     const split = Math.ceil(seasonRounds / 2);
     return {
@@ -84,7 +81,7 @@ export function chipRoleMultiplier(
   chip?: FantasyChip | null,
 ) {
   if (chip === "benchBoost") return 1;
-  return role === "starter" ? 1 : role === "bench" ? 0.5 : 0;
+  return standardSquadRoleMultiplier(role);
 }
 
 export function chipCaptainBonusMultiplier(chip?: FantasyChip | null) {

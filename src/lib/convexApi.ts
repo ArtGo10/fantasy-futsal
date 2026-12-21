@@ -24,6 +24,9 @@ export const api = {
     listFantasyTeams: functionRef<GeneratedApi["fantasy"]["listFantasyTeams"]>(
       "fantasy:listFantasyTeams",
     ),
+    seasonCup: functionRef<GeneratedApi["fantasy"]["seasonCup"]>("fantasy:seasonCup"),
+    gameweekChallenge: functionRef<GeneratedApi["fantasy"]["gameweekChallenge"]>("fantasy:gameweekChallenge"),
+    saveGameweekChallenge: functionRef<GeneratedApi["fantasy"]["saveGameweekChallenge"]>("fantasy:saveGameweekChallenge"),
     listMyPrivateLeagues: functionRef<
       GeneratedApi["fantasy"]["listMyPrivateLeagues"]
     >("fantasy:listMyPrivateLeagues"),
@@ -61,6 +64,12 @@ export const api = {
     seasonPlayerStatistics: functionRef<
       GeneratedApi["fantasy"]["seasonPlayerStatistics"]
     >("fantasy:seasonPlayerStatistics"),
+    bestGameweekSquad: functionRef<
+      GeneratedApi["fantasy"]["bestGameweekSquad"]
+    >("fantasy:bestGameweekSquad"),
+    requestBestGameweekSquad: functionRef<
+      GeneratedApi["fantasy"]["requestBestGameweekSquad"]
+    >("fantasy:requestBestGameweekSquad"),
     cleanupAccidentalDevSeasonSeed: functionRef<
       GeneratedApi["fantasy"]["cleanupAccidentalDevSeasonSeed"]
     >("fantasy:cleanupAccidentalDevSeasonSeed"),

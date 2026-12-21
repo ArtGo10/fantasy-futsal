@@ -622,6 +622,12 @@ async function upsertPlayer(
     price: player.suggestedPrice,
     status,
     statusDetails,
+    statusUpdatedAt:
+      status === existing?.status && player.statusDetails === undefined
+        ? (existing.statusUpdatedAt ??
+          existing.statusDetails?.updatedAt ??
+          existing.updatedAt)
+        : (player.statusDetails?.updatedAt ?? now),
     jerseyNumber: toOptionalNumber(player.jerseyNumber),
     photoUrl: toOptionalText(player.photoUrl),
     photoThumbnailUrl: toOptionalText(player.photoThumbnailUrl),
@@ -803,6 +809,7 @@ async function deactivateMissingPlayers(
         currentTeamExternalIds: [],
         listedTeamExternalIds: [],
         status: "left",
+        statusUpdatedAt: now,
         updatedAt: now,
       });
     }

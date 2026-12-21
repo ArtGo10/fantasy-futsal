@@ -5,6 +5,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import {
+  getCurrentAdmin,
   getCurrentUser,
   getCurrentUserIfAuthenticated,
   isAdminUser,
@@ -13,6 +14,34 @@ import {
 import { syncGameweekDeadlineReminderSchedules } from "./deadlineReminderScheduling";
 import { syncGameweekScheduleFromFixtures } from "./gameweekScheduling";
 import { getPlayerProfileSummary } from "./playerProfileStats";
+import { scoreFantasySquad } from "./fantasySquadScoring";
+import {
+  challengeEntryWasOnTime,
+  getChallengeEntry,
+  getChallengeStandings,
+  syncChallengeStandings,
+} from "./gameweekChallenge";
+import { getSeasonCup, getSeasonCupView, maybeDrawSeasonCup } from "./seasonCup";
+import {
+  BEST_SQUAD_RETRY_AFTER_MS,
+  captureGameweekMarket,
+  getBestSquadRecord,
+  scheduleBestGameweekSquad,
+} from "./teamOfGameweek";
+import {
+  FANTASY_SQUAD_SIZE,
+  FANTASY_ACTIVE_SLOTS,
+  FANTASY_STARTING_SLOTS,
+  FANTASY_GOALKEEPERS_PER_SQUAD,
+  FANTASY_UNIVERSALS_PER_SQUAD,
+  FANTASY_GOALKEEPERS_PER_STARTING_GROUP,
+  FANTASY_UNIVERSALS_PER_STARTING_GROUP,
+  FANTASY_GOALKEEPERS_PER_BENCH_GROUP,
+  FANTASY_UNIVERSALS_PER_BENCH_GROUP,
+  FANTASY_GOALKEEPERS_PER_RESERVE_GROUP,
+  FANTASY_UNIVERSALS_PER_RESERVE_GROUP,
+  FANTASY_MAX_PLAYERS_PER_CLUB,
+} from "./fantasyRoster";
 import {
   chipRoleMultiplier,
   chipCaptainBonusMultiplier,
@@ -43,6 +72,7 @@ import {
   fantasyPlayerStatusDetailsValidator,
   fantasyPlayerStatusValidator,
   fantasySeasonStatusValidator,
+  fantasySquadPickValidator,
 } from "./validators";
 
 type SeasonStatus = Doc<"fantasySeasons">["status"];
@@ -81,18 +111,6 @@ const STATUS_PRIORITY: Record<SeasonStatus, number> = {
 const LEGACY_EXTRA_LEAGUE_2025_26_SLUG = "ukrainian-extra-league-2025-26";
 const EXTRA_LEAGUE_2026_27_SLUG = "ukrainian-extra-league-2026-27";
 const FANTASY_ADMIN_ONLY_SEASON_SLUGS = new Set<string>();
-const FANTASY_SQUAD_SIZE = 12;
-const FANTASY_ACTIVE_SLOTS = 9;
-const FANTASY_STARTING_SLOTS = 5;
-const FANTASY_GOALKEEPERS_PER_SQUAD = 2;
-const FANTASY_UNIVERSALS_PER_SQUAD = 10;
-const FANTASY_GOALKEEPERS_PER_STARTING_GROUP = 1;
-const FANTASY_UNIVERSALS_PER_STARTING_GROUP = 4;
-const FANTASY_GOALKEEPERS_PER_BENCH_GROUP = 0;
-const FANTASY_UNIVERSALS_PER_BENCH_GROUP = 4;
-const FANTASY_GOALKEEPERS_PER_RESERVE_GROUP = 1;
-const FANTASY_UNIVERSALS_PER_RESERVE_GROUP = 2;
-const FANTASY_MAX_PLAYERS_PER_CLUB = 3;
 const FANTASY_FREE_TRANSFERS_PER_GAMEWEEK = 1;
 const FANTASY_MAX_FREE_TRANSFERS = 5;
 const FANTASY_MAX_TRANSFERS_PER_GAMEWEEK = 5;
@@ -518,6 +536,17 @@ function normalizeFantasyPlayerStatusDetails(
     ...(messageUk ? { messageUk } : {}),
     updatedAt: details.updatedAt ?? updatedAt,
   };
+}
+
+function getPlayerStatusUpdatedAt(
+  player: Pick<
+    Doc<"fantasyPlayers">,
+    "statusUpdatedAt" | "statusDetails" | "updatedAt"
+  >,
+) {
+  return (
+    player.statusUpdatedAt ?? player.statusDetails?.updatedAt ?? player.updatedAt
+  );
 }
 
 function normalizeStatusDetailsMessage(value: string | undefined) {
@@ -1595,9 +1624,20 @@ async function deleteFantasySeasonCascade(
   ctx: MutationCtx,
   season: Doc<"fantasySeasons">,
 ) {
+  const [challengeEntries, challengeResults] = await Promise.all([
+    ctx.db.query("fantasyChallengeEntries").withIndex("by_season", (q) => q.eq("seasonId", season._id)).collect(),
+    ctx.db.query("fantasyChallengeResults").withIndex("by_season", (q) => q.eq("seasonId", season._id)).collect(),
+  ]);
+  for (const result of challengeResults) await ctx.db.delete(result._id);
+  for (const entry of challengeEntries) await ctx.db.delete(entry._id);
+  const cup = await getSeasonCup(ctx, season._id);
+  if (cup) await ctx.db.delete(cup._id);
   const chipStates = await ctx.db.query("fantasyTeamGameweekStates")
     .withIndex("by_season", (q) => q.eq("seasonId", season._id)).collect();
   for (const state of chipStates) await ctx.db.delete(state._id);
+  const bestSquads = await ctx.db.query("fantasyBestGameweekSquads")
+    .withIndex("by_season", (q) => q.eq("seasonId", season._id)).collect();
+  for (const squad of bestSquads) await ctx.db.delete(squad._id);
   const [
     clubs,
     players,
@@ -2653,7 +2693,9 @@ async function grantDeadlineFreeTransfers(
   gameweek: Doc<"fantasyGameweeks">,
   now: number,
 ) {
-  if (gameweek.freeTransfersGrantedAt) return 0;
+  if (gameweek.freeTransfersGrantedAt) {
+    return { grantedTeams: 0, eligibleTeamIds: new Set<Id<"fantasyTeams">>() };
+  }
 
   const fantasyTeamIds = await getFantasyTeamIdsWithFullGameweekSnapshot(
     ctx,
@@ -2683,7 +2725,7 @@ async function grantDeadlineFreeTransfers(
     updatedAt: now,
   });
 
-  return grantedTeams;
+  return { grantedTeams, eligibleTeamIds: fantasyTeamIds };
 }
 
 async function processSeasonDeadlineRollovers(
@@ -2720,13 +2762,15 @@ async function processSeasonDeadlineRollovers(
       now,
       gameweek.deadlineAt,
     );
+    await captureGameweekMarket(ctx, season, gameweek, now);
     const freshGameweek = (await ctx.db.get(gameweek._id)) ?? gameweek;
-    const nextGrantedTeams = await grantDeadlineFreeTransfers(
+    const { grantedTeams: nextGrantedTeams, eligibleTeamIds } = await grantDeadlineFreeTransfers(
       ctx,
       season,
       freshGameweek,
       now,
     );
+    await maybeDrawSeasonCup(ctx, season, freshGameweek, gameweeks, now, eligibleTeamIds);
 
     if (freshGameweek.status !== "live") {
       await ctx.db.patch(freshGameweek._id, {
@@ -2784,25 +2828,6 @@ async function processSeasonDeadlineRollovers(
     grantedTeams,
     processedGameweeks,
   };
-}
-
-function getSnapshotContribution(
-  snapshot: Doc<"fantasyGameweekSquadPicks"> | undefined,
-  statsByPlayerId: Map<Id<"fantasyPlayers">, MutablePlayerGameweekStats>,
-) {
-  if (!snapshot) return 0;
-  return (
-    (statsByPlayerId.get(snapshot.playerId)?.points ?? 0) *
-    snapshot.pointsMultiplier
-  );
-}
-
-function didSnapshotPlayerAppear(
-  snapshot: Doc<"fantasyGameweekSquadPicks"> | undefined,
-  statsByPlayerId: Map<Id<"fantasyPlayers">, MutablePlayerGameweekStats>,
-) {
-  if (!snapshot) return false;
-  return (statsByPlayerId.get(snapshot.playerId)?.appearances ?? 0) > 0;
 }
 
 async function calculateFantasyTeamTotalPoints(
@@ -2921,6 +2946,29 @@ async function recalculateGameweekScoresInternal(
     Id<"fantasyPlayers">,
     MutablePlayerGameweekStats
   >();
+  const returningPlayerIds = new Set<Id<"fantasyPlayers">>();
+  const recordAppearance = (
+    player: Doc<"fantasyPlayers">,
+    fixture: Doc<"fantasyFixtures">,
+    entry: { side: FantasyFixtureSide; clubId?: Id<"fantasyClubs"> },
+  ) => {
+    const stats = getMutablePlayerGameweekStats(statsByPlayerId, player._id);
+    addPlayerAppearance(stats, fixture._id, scoringRules);
+
+    const matchClubId =
+      getFixtureClubIdBySide(fixture, entry.side) ?? entry.clubId;
+    // Resaving an older match must preserve injuries reported after kickoff.
+    if (
+      player.status !== "active" &&
+      player.status !== "left" &&
+      player.clubId &&
+      player.clubId === matchClubId &&
+      getPlayerStatusUpdatedAt(player) <= fixture.scheduledAt
+    ) {
+      returningPlayerIds.add(player._id);
+    }
+    return stats;
+  };
   let skippedEventsWithoutPlayer = 0;
   let updatedEventPoints = 0;
 
@@ -2954,11 +3002,7 @@ async function recalculateGameweekScoresInternal(
       const player = playerById.get(lineup.playerId);
       if (!player) continue;
 
-      addPlayerAppearance(
-        getMutablePlayerGameweekStats(statsByPlayerId, player._id),
-        fixture._id,
-        scoringRules,
-      );
+      recordAppearance(player, fixture, lineup);
     }
 
     for (const event of fixtureEvents) {
@@ -2972,11 +3016,7 @@ async function recalculateGameweekScoresInternal(
         continue;
       }
 
-      const playerStats = getMutablePlayerGameweekStats(
-        statsByPlayerId,
-        player._id,
-      );
-      addPlayerAppearance(playerStats, fixture._id, scoringRules);
+      const playerStats = recordAppearance(player, fixture, event);
 
       if (event.type === "goal") playerStats.goals += 1;
       if (event.type === "assist") playerStats.assists += 1;
@@ -3042,6 +3082,15 @@ async function recalculateGameweekScoresInternal(
     }
   }
 
+  for (const playerId of returningPlayerIds) {
+    await ctx.db.patch(playerId, {
+      status: "active",
+      statusDetails: undefined,
+      statusUpdatedAt: now,
+      updatedAt: now,
+    });
+  }
+
   const [existingPlayerStats, existingTeamScores] = await Promise.all([
     ctx.db
       .query("fantasyPlayerGameweekStats")
@@ -3092,17 +3141,22 @@ async function recalculateGameweekScoresInternal(
     gameweek,
     now,
   );
-  const [snapshots, otherTeamGameweekScores, gameweeks] = await Promise.all([
-    ctx.db
-      .query("fantasyGameweekSquadPicks")
-      .withIndex("by_gameweek", (q) => q.eq("gameweekId", gameweek._id))
-      .collect(),
-    ctx.db
-      .query("fantasyTeamGameweekScores")
-      .withIndex("by_season", (q) => q.eq("seasonId", season._id))
-      .collect(),
-    getSeasonGameweeks(ctx, season._id),
-  ]);
+  const [snapshots, otherTeamGameweekScores, gameweeks, pointDeductions] =
+    await Promise.all([
+      ctx.db
+        .query("fantasyGameweekSquadPicks")
+        .withIndex("by_gameweek", (q) => q.eq("gameweekId", gameweek._id))
+        .collect(),
+      ctx.db
+        .query("fantasyTeamGameweekScores")
+        .withIndex("by_season", (q) => q.eq("seasonId", season._id))
+        .collect(),
+      getSeasonGameweeks(ctx, season._id),
+      ctx.db
+        .query("fantasyPointDeductions")
+        .withIndex("by_season", (q) => q.eq("seasonId", season._id))
+        .collect(),
+    ]);
   const fantasyTeamsById = new Map(
     fantasyTeams.map((fantasyTeam) => [fantasyTeam._id, fantasyTeam]),
   );
@@ -3120,21 +3174,39 @@ async function recalculateGameweekScoresInternal(
     snapshotsByTeamId.set(snapshot.fantasyTeamId, current);
   }
   const previousPointsByTeamId = new Map<Id<"fantasyTeams">, number>();
+  const seasonPointsByTeamId = new Map<Id<"fantasyTeams">, number>();
   for (const score of otherTeamGameweekScores) {
     if (!score.participated || score.gameweekId === gameweek._id) continue;
     const scoringTeam = fantasyTeamsById.get(score.fantasyTeamId);
     const scoringGameweek = gameweeksById.get(score.gameweekId);
     if (
       !scoringTeam ||
-      !scoringGameweek ||
-      !canFantasyTeamParticipateInGameweek(scoringTeam, scoringGameweek)
+      (scoringGameweek &&
+        !canFantasyTeamParticipateInGameweek(scoringTeam, scoringGameweek))
     ) {
       continue;
     }
-    previousPointsByTeamId.set(
-      score.fantasyTeamId,
-      (previousPointsByTeamId.get(score.fantasyTeamId) ?? 0) +
-        getFiniteFantasyNumber(score.points),
+    const points = getFiniteFantasyNumber(score.points);
+    const teamId = score.fantasyTeamId;
+    seasonPointsByTeamId.set(
+      teamId,
+      (seasonPointsByTeamId.get(teamId) ?? 0) + points,
+    );
+    // Keep legacy scores for removed gameweeks in the season total only.
+    if (scoringGameweek) {
+      previousPointsByTeamId.set(
+        teamId,
+        (previousPointsByTeamId.get(teamId) ?? 0) + points,
+      );
+    }
+  }
+  const deductionsByTeamId = new Map<Id<"fantasyTeams">, number>();
+  for (const deduction of pointDeductions) {
+    const teamId = deduction.fantasyTeamId;
+    deductionsByTeamId.set(
+      teamId,
+      (deductionsByTeamId.get(teamId) ?? 0) +
+        getFiniteFantasyNumber(deduction.points),
     );
   }
 
@@ -3149,29 +3221,9 @@ async function recalculateGameweekScoresInternal(
     );
     const participated =
       canParticipate && teamSnapshots.length === season.squadSize;
-    const rawBasePoints = participated
-      ? teamSnapshots.reduce(
-          (sum, snapshot) =>
-            sum + getSnapshotContribution(snapshot, statsByPlayerId),
-          0,
-        )
-      : 0;
-    const captain = teamSnapshots.find((snapshot) => snapshot.isCaptain);
-    const viceCaptain = teamSnapshots.find(
-      (snapshot) => snapshot.isViceCaptain,
-    );
-    const rawCaptainBonusPoints = participated
-      ? didSnapshotPlayerAppear(captain, statsByPlayerId)
-        ? getSnapshotContribution(captain, statsByPlayerId) * (captain?.captainBonusMultiplier ?? 1)
-        : didSnapshotPlayerAppear(viceCaptain, statsByPlayerId)
-          ? getSnapshotContribution(viceCaptain, statsByPlayerId) * (viceCaptain?.captainBonusMultiplier ?? 1)
-          : 0
-      : 0;
-    const basePoints = Number(rawBasePoints.toFixed(2));
-    const captainBonusPoints = Number(rawCaptainBonusPoints.toFixed(2));
-    const points = participated
-      ? Number((basePoints + captainBonusPoints).toFixed(2))
-      : 0;
+    const { points, basePoints, captainBonusPoints } = participated
+      ? scoreFantasySquad(teamSnapshots, statsByPlayerId)
+      : { points: 0, basePoints: 0, captainBonusPoints: 0 };
     const totalPointsAfterGameweek = Number(
       ((previousPointsByTeamId.get(fantasyTeam._id) ?? 0) + points).toFixed(2),
     );
@@ -3190,7 +3242,17 @@ async function recalculateGameweekScoresInternal(
       createdAt: now,
       updatedAt: now,
     });
-    await syncFantasyTeamTotalPoints(ctx, fantasyTeam, now);
+    const seasonPoints = seasonPointsByTeamId.get(fantasyTeam._id) ?? 0;
+    const deductions = deductionsByTeamId.get(fantasyTeam._id) ?? 0;
+    await ctx.db.patch(fantasyTeam._id, {
+      totalPoints: roundFantasyPoints(seasonPoints + points - deductions),
+      updatedAt: now,
+    });
+  }
+
+  await syncChallengeStandings(ctx, gameweek, statsByPlayerId);
+  if (gameweek.status === "completed") {
+    await scheduleBestGameweekSquad(ctx, gameweek, now, { recalculate: true });
   }
 
   return {
@@ -3202,6 +3264,7 @@ async function recalculateGameweekScoresInternal(
       .length,
     participatedTeams,
     playerStats: statsByPlayerId.size,
+    restoredPlayerAvailability: returningPlayerIds.size,
     scoringFixtures: scoringFixtures.length,
     skippedEventsWithoutPlayer,
     snapshotState,
@@ -3216,40 +3279,16 @@ async function applyGameweekPriceChanges(
   gameweek: Doc<"fantasyGameweeks">,
   now: number,
 ) {
-  const [
-    players,
-    currentGameweekStats,
-    seasonPlayerStats,
-    gameweeks,
-    fixtures,
-    existingPriceHistories,
-  ] =
-    await Promise.all([
-      ctx.db
-        .query("fantasyPlayers")
-        .withIndex("by_season", (q) => q.eq("seasonId", season._id))
-        .collect(),
-      ctx.db
-        .query("fantasyPlayerGameweekStats")
-        .withIndex("by_gameweek", (q) => q.eq("gameweekId", gameweek._id))
-        .collect(),
-      ctx.db
-        .query("fantasyPlayerGameweekStats")
-        .withIndex("by_season", (q) => q.eq("seasonId", season._id))
-        .collect(),
-      ctx.db
-        .query("fantasyGameweeks")
-        .withIndex("by_season", (q) => q.eq("seasonId", season._id))
-        .collect(),
-      ctx.db
-        .query("fantasyFixtures")
-        .withIndex("by_gameweek", (q) => q.eq("gameweekId", gameweek._id))
-        .collect(),
-      ctx.db
-        .query("fantasyPlayerPriceHistory")
-        .withIndex("by_gameweek", (q) => q.eq("gameweekId", gameweek._id))
-        .collect(),
-    ]);
+  const [players, fixtures] = await Promise.all([
+    ctx.db
+      .query("fantasyPlayers")
+      .withIndex("by_season", (q) => q.eq("seasonId", season._id))
+      .collect(),
+    ctx.db
+      .query("fantasyFixtures")
+      .withIndex("by_gameweek", (q) => q.eq("gameweekId", gameweek._id))
+      .collect(),
+  ]);
 
   if (!areGameweekFixturesReadyForPriceChanges(fixtures)) {
     return {
@@ -3264,14 +3303,27 @@ async function applyGameweekPriceChanges(
     };
   }
 
+  const [seasonPlayerStats, gameweeks, existingPriceHistories] =
+    await Promise.all([
+      ctx.db
+        .query("fantasyPlayerGameweekStats")
+        .withIndex("by_season", (q) => q.eq("seasonId", season._id))
+        .collect(),
+      getSeasonGameweeks(ctx, season._id),
+      ctx.db
+        .query("fantasyPlayerPriceHistory")
+        .withIndex("by_gameweek", (q) => q.eq("gameweekId", gameweek._id))
+        .collect(),
+    ]);
   const alreadyAppliedPlayerIds = new Set(
     existingPriceHistories
       .filter((history) => history.reason === "gameweek_recalculation")
       .map((history) => history.playerId),
   );
-  const currentStatsByPlayerId = new Map(
-    currentGameweekStats.map((stat) => [stat.playerId, stat]),
-  );
+  const currentStatsByPlayerId = new Map<
+    Id<"fantasyPlayers">,
+    Doc<"fantasyPlayerGameweekStats">
+  >();
   const gameweekIdsForValue = new Set(
     gameweeks
       .filter((item) => item.number <= gameweek.number)
@@ -3282,6 +3334,8 @@ async function applyGameweekPriceChanges(
     { appearances: number; points: number }
   >();
   for (const stat of seasonPlayerStats) {
+    if (stat.gameweekId === gameweek._id)
+      currentStatsByPlayerId.set(stat.playerId, stat);
     if (!gameweekIdsForValue.has(stat.gameweekId)) continue;
 
     const current = seasonStatsByPlayerId.get(stat.playerId) ?? {
@@ -3391,36 +3445,49 @@ async function applyGameweekPriceChanges(
   };
 }
 
+async function getSeasonFixtureHistory(
+  ctx: QueryCtx | MutationCtx,
+  seasonId: Id<"fantasySeasons">,
+) {
+  const [gameweeks, fixtures, lineups, events] = await Promise.all([
+    getSeasonGameweeks(ctx, seasonId),
+    ctx.db
+      .query("fantasyFixtures")
+      .withIndex("by_season", (q) => q.eq("seasonId", seasonId))
+      .collect(),
+    ctx.db
+      .query("fantasyFixtureLineups")
+      .withIndex("by_season", (q) => q.eq("seasonId", seasonId))
+      .collect(),
+    ctx.db
+      .query("fantasyFixtureEvents")
+      .withIndex("by_season", (q) => q.eq("seasonId", seasonId))
+      .collect(),
+  ]);
+  return { gameweeks, fixtures, lineups, events };
+}
+
+type SeasonFixtureHistory = Awaited<ReturnType<typeof getSeasonFixtureHistory>>;
+
 async function markGameweekNonParticipantsDoubtfulInternal(
   ctx: MutationCtx,
   season: Doc<"fantasySeasons">,
   gameweek: Doc<"fantasyGameweeks">,
   now: number,
-  options: { dryRun?: boolean } = {},
+  options: { dryRun?: boolean; history?: SeasonFixtureHistory } = {},
 ) {
-  const [fixtures, players, clubs, gameweeks, lineups, events] = await Promise.all([
-    ctx.db
-      .query("fantasyFixtures")
-      .withIndex("by_season", (q) => q.eq("seasonId", season._id))
-      .collect(),
-    ctx.db
-      .query("fantasyPlayers")
-      .withIndex("by_season", (q) => q.eq("seasonId", season._id))
-      .collect(),
-    ctx.db
-      .query("fantasyClubs")
-      .withIndex("by_season", (q) => q.eq("seasonId", season._id))
-      .collect(),
-    getSeasonGameweeks(ctx, season._id),
-    ctx.db
-      .query("fantasyFixtureLineups")
-      .withIndex("by_season", (q) => q.eq("seasonId", season._id))
-      .collect(),
-    ctx.db
-      .query("fantasyFixtureEvents")
-      .withIndex("by_season", (q) => q.eq("seasonId", season._id))
-      .collect(),
-  ]);
+  const [{ fixtures, gameweeks, lineups, events }, players, clubs] =
+    await Promise.all([
+      options.history ?? getSeasonFixtureHistory(ctx, season._id),
+      ctx.db
+        .query("fantasyPlayers")
+        .withIndex("by_season", (q) => q.eq("seasonId", season._id))
+        .collect(),
+      ctx.db
+        .query("fantasyClubs")
+        .withIndex("by_season", (q) => q.eq("seasonId", season._id))
+        .collect(),
+    ]);
   const gameweeksById = new Map(gameweeks.map((item) => [item._id, item]));
   const lineupsByFixture = new Map<
     Id<"fantasyFixtures">,
@@ -3460,7 +3527,9 @@ async function markGameweekNonParticipantsDoubtfulInternal(
       : undefined;
     if (!fixtureGameweek || fixture.status === "cancelled") continue;
 
-    const participation = participationByGameweek.get(fixtureGameweek.number) ?? {
+    const participation = participationByGameweek.get(
+      fixtureGameweek.number,
+    ) ?? {
       eligibleClubIds: new Set<Id<"fantasyClubs">>(),
       incompleteClubIds: new Set<Id<"fantasyClubs">>(),
       appearedPlayerIds: new Set<Id<"fantasyPlayers">>(),
@@ -3507,6 +3576,15 @@ async function markGameweekNonParticipantsDoubtfulInternal(
   const appearedPlayerIds =
     participationByGameweek.get(gameweek.number)?.appearedPlayerIds ??
     new Set<Id<"fantasyPlayers">>();
+  const laterParticipatingClubs = new Set<Id<"fantasyClubs">>();
+  const laterAppearingPlayers = new Set<Id<"fantasyPlayers">>();
+  for (const [number, participation] of participationByGameweek) {
+    if (number <= gameweek.number) continue;
+    for (const clubId of participation.eligibleClubIds)
+      laterParticipatingClubs.add(clubId);
+    for (const playerId of participation.appearedPlayerIds)
+      laterAppearingPlayers.add(playerId);
+  }
 
   const clubsById = new Map(clubs.map((club) => [club._id, club]));
   const missedGameweeksByPlayer = new Map<Id<"fantasyPlayers">, number>();
@@ -3519,13 +3597,11 @@ async function markGameweekNonParticipantsDoubtfulInternal(
     const clubId = player.clubId;
     if (!clubId) continue;
     // Replaying an older result must not overwrite a more recent return/absence.
-    const hasLaterParticipation = [...participationByGameweek].some(
-      ([number, participation]) =>
-        number > gameweek.number &&
-        (participation.appearedPlayerIds.has(player._id) ||
-          participation.eligibleClubIds.has(clubId)),
-    );
-    if (hasLaterParticipation) continue;
+    if (
+      laterAppearingPlayers.has(player._id) ||
+      laterParticipatingClubs.has(clubId)
+    )
+      continue;
 
     const appeared = appearedPlayerIds.has(player._id);
     const suspendedForGameweek = hasFantasyPlayerSuspensionForGameweek(
@@ -3606,6 +3682,7 @@ async function markGameweekNonParticipantsDoubtfulInternal(
           now,
           missedGameweeksByPlayer.get(player._id),
         ),
+        statusUpdatedAt: now,
         updatedAt: now,
       });
     }
@@ -3613,6 +3690,7 @@ async function markGameweekNonParticipantsDoubtfulInternal(
       await ctx.db.patch(player._id, {
         status: "active",
         statusDetails: undefined,
+        statusUpdatedAt: now,
         updatedAt: now,
       });
     }
@@ -3653,10 +3731,12 @@ async function finalizeGameweekPlayerStatuses(
   gameweek: Doc<"fantasyGameweeks">,
   now: number,
 ) {
+  const history = await getSeasonFixtureHistory(ctx, season._id);
   const suspensionSync = await syncFantasyPlayerSuspensionsForSeason(
     ctx,
     season._id,
     now,
+    history,
   );
   const nonParticipantStatusSync =
     await markGameweekNonParticipantsDoubtfulInternal(
@@ -3664,6 +3744,7 @@ async function finalizeGameweekPlayerStatuses(
       season,
       gameweek,
       now,
+      { history },
     );
 
   return { nonParticipantStatusSync, suspensionSync };
@@ -3694,10 +3775,14 @@ async function completeGameweekIfAllFixturesResolved(
 
   const wasCompleted = gameweek.status === "completed";
   if (!wasCompleted) {
-    await ctx.db.patch(gameweek._id, {
+    const completion = {
       completedAt: gameweek.completedAt ?? now,
-      status: "completed",
+      status: "completed" as const,
       updatedAt: now,
+    };
+    await ctx.db.patch(gameweek._id, completion);
+    await scheduleBestGameweekSquad(ctx, { ...gameweek, ...completion }, now, {
+      notify: true,
     });
     await schedulePushToAllUsers(ctx, {
       gameweekId: gameweek._id,
@@ -4917,27 +5002,16 @@ async function syncFantasyPlayerSuspensionsForSeason(
   ctx: MutationCtx,
   seasonId: Id<"fantasySeasons">,
   now = Date.now(),
+  history?: SeasonFixtureHistory,
 ) {
-  const [season, players, gameweeks, fixtures, lineups, events] =
+  const [season, players, { gameweeks, fixtures, lineups, events }] =
     await Promise.all([
       ctx.db.get(seasonId),
       ctx.db
         .query("fantasyPlayers")
         .withIndex("by_season", (q) => q.eq("seasonId", seasonId))
         .collect(),
-      getSeasonGameweeks(ctx, seasonId),
-      ctx.db
-        .query("fantasyFixtures")
-        .withIndex("by_season", (q) => q.eq("seasonId", seasonId))
-        .collect(),
-      ctx.db
-        .query("fantasyFixtureLineups")
-        .withIndex("by_season", (q) => q.eq("seasonId", seasonId))
-        .collect(),
-      ctx.db
-        .query("fantasyFixtureEvents")
-        .withIndex("by_season", (q) => q.eq("seasonId", seasonId))
-        .collect(),
+      history ?? getSeasonFixtureHistory(ctx, seasonId),
     ]);
   if (!season) {
     throw new Error("Season not found while syncing player suspensions.");
@@ -5448,6 +5522,48 @@ export const playerProfile = query({
       matchHistory,
       upcomingFixtures,
     };
+  },
+});
+
+const bestGameweekSquadArgs = {
+  gameweekId: v.id("fantasyGameweeks"),
+  seasonSlug: v.string(),
+};
+
+async function getCompletedGameweekForBestSquad(
+  ctx: QueryCtx | MutationCtx,
+  args: { gameweekId: Id<"fantasyGameweeks">; seasonSlug: string },
+) {
+  const [season, gameweek] = await Promise.all([
+    getSeason(ctx, args.seasonSlug),
+    ctx.db.get(args.gameweekId),
+  ]);
+  return season && gameweek?.seasonId === season._id && gameweek.status === "completed"
+    ? gameweek
+    : null;
+}
+
+export const bestGameweekSquad = query({
+  args: bestGameweekSquadArgs,
+  handler: async (ctx, args) => {
+    if (!(await getCurrentAdmin(ctx))) return { status: "unavailable" as const };
+    const gameweek = await getCompletedGameweekForBestSquad(ctx, args);
+    if (!gameweek) return { status: "unavailable" as const };
+    const saved = await getBestSquadRecord(ctx, gameweek._id);
+    if (saved?.result) return { status: "ready" as const, squad: saved.result };
+    if (saved?.result === null) return { status: "unavailable" as const };
+    if (saved?.failed) return { status: "failed" as const };
+    if (saved?.requestedAt === undefined) return { status: "new" as const };
+    return { status: "pending" as const, retryAt: saved.requestedAt + BEST_SQUAD_RETRY_AFTER_MS };
+  },
+});
+
+export const requestBestGameweekSquad = mutation({
+  args: bestGameweekSquadArgs,
+  handler: async (ctx, args) => {
+    await requireAdmin(ctx);
+    const gameweek = await getCompletedGameweekForBestSquad(ctx, args);
+    if (gameweek) await scheduleBestGameweekSquad(ctx, gameweek, Date.now());
   },
 });
 
@@ -6162,6 +6278,26 @@ export const myTeam = query({
         })
         .sort((a, b) => a.rosterSlot - b.rosterSlot),
     };
+  },
+});
+
+export const seasonCup = query({
+  args: {
+    seasonSlug: v.string(),
+    round: v.optional(v.number()),
+    page: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const viewer = await getCurrentAdmin(ctx);
+    if (!viewer) return null;
+    const season = await getSeason(ctx, args.seasonSlug);
+    if (!season) return null;
+    const cup = await getSeasonCup(ctx, season._id);
+    if (!cup) return null;
+    const team = viewer.user
+      ? await getFantasyTeamForUser(ctx, season._id, viewer.user._id)
+      : null;
+    return getSeasonCupView(ctx, cup, args.round, args.page, team?._id);
   },
 });
 
@@ -7228,6 +7364,14 @@ export const lockGameweek = mutation({
       gameweek,
       now,
     );
+    await captureGameweekMarket(ctx, season, gameweek, now);
+    if (!gameweek.freeTransfersGrantedAt) {
+      const [gameweeks, eligibleTeamIds] = await Promise.all([
+        getSeasonGameweeks(ctx, season._id),
+        getFantasyTeamIdsWithFullGameweekSnapshot(ctx, season, gameweek),
+      ]);
+      await maybeDrawSeasonCup(ctx, season, gameweek, gameweeks, now, eligibleTeamIds);
+    }
     await ctx.db.patch(gameweek._id, {
       status: "locked",
       updatedAt: now,
@@ -7607,6 +7751,10 @@ export const upsertAdminPlayer = mutation({
       price,
       status,
       statusDetails,
+      statusUpdatedAt:
+        existingPlayer?.status === status
+          ? getPlayerStatusUpdatedAt(existingPlayer)
+          : now,
       jerseyNumber,
       photoUrl: toOptionalText(args.photoUrl ?? undefined),
       photoThumbnailUrl: toOptionalText(args.photoThumbnailUrl ?? undefined),
@@ -8048,11 +8196,11 @@ export const saveAdminFixtureSheet = mutation({
       updatedFixture,
       now,
     );
-    const suspensionSync = await syncFantasyPlayerSuspensionsForSeason(
-      ctx,
-      fixture.seasonId,
-      now,
-    );
+    const suspensionSync =
+      (refresh && "completion" in refresh
+        ? refresh.completion?.playerStatusSync?.suspensionSync
+        : undefined) ??
+      (await syncFantasyPlayerSuspensionsForSeason(ctx, fixture.seasonId, now));
 
     return {
       deletedEvents: existingEvents.length,
@@ -8842,7 +8990,12 @@ export const resetGameweekSimulation = mutation({
     for (const event of events) await ctx.db.delete(event._id);
     for (const stat of playerStats) await ctx.db.delete(stat._id);
     for (const score of teamScores) await ctx.db.delete(score._id);
+    for (const result of await getChallengeStandings(ctx, gameweek._id)) {
+      await ctx.db.delete(result._id);
+    }
     for (const snapshot of snapshots) await ctx.db.delete(snapshot._id);
+    const bestSquad = await getBestSquadRecord(ctx, gameweek._id);
+    if (bestSquad) await ctx.db.delete(bestSquad._id);
     for (const deduction of pointDeductions) {
       if (!deduction.sourceId || !transferIdsToDelete.has(deduction.sourceId)) {
         continue;
@@ -8966,6 +9119,7 @@ export const normalizePlayerAvailabilityStatuses = mutation({
       if (!args.dryRun) {
         await ctx.db.patch(player._id, {
           status: nextStatus,
+          statusUpdatedAt: getPlayerStatusUpdatedAt(player),
           updatedAt: now,
         });
       }
@@ -9411,19 +9565,23 @@ export const completeGameweekAndGrantTransfers = mutation({
     await settleGameweekChips(ctx, gameweek, now);
     const freshGameweek = (await ctx.db.get(gameweek._id)) ?? gameweek;
     const alreadyGranted = !!freshGameweek.freeTransfersGrantedAt;
-    const grantedTeams = await grantDeadlineFreeTransfers(
+    const { grantedTeams } = await grantDeadlineFreeTransfers(
       ctx,
       season,
       freshGameweek,
       now,
     );
 
-    await ctx.db.patch(gameweek._id, {
+    const completion = {
       completedAt: now,
       freeTransfersGrantedAt: freshGameweek.freeTransfersGrantedAt ?? now,
-      status: "completed",
+      status: "completed" as const,
       updatedAt: now,
-    });
+    };
+    await ctx.db.patch(gameweek._id, completion);
+    if (gameweek.status !== "completed") {
+      await scheduleBestGameweekSquad(ctx, { ...gameweek, ...completion }, now, { notify: true });
+    }
     await schedulePushToAllUsers(ctx, {
       gameweekId: gameweek._id,
       gameweekName: gameweek.name,
@@ -9711,6 +9869,7 @@ export const updatePlayerStatus = mutation({
     await ctx.db.patch(player._id, {
       status: args.status,
       statusDetails,
+      statusUpdatedAt: args.statusDetails?.updatedAt ?? now,
       updatedAt: now,
     });
 
@@ -9859,6 +10018,9 @@ export const applyPlayerRosterCorrections = mutation({
           update.statusDetails === null
             ? undefined
             : normalizeFantasyPlayerStatusDetails(update.statusDetails, now);
+      }
+      if (update.status !== undefined || update.statusDetails !== undefined) {
+        patch.statusUpdatedAt = update.statusDetails?.updatedAt ?? now;
       }
 
       await ctx.db.patch(player._id, patch);
@@ -10123,6 +10285,10 @@ export const upsertPlayer = mutation({
       price: args.price,
       status: args.status ?? existing?.status ?? "active",
       statusDetails,
+      statusUpdatedAt:
+        existing && args.status === undefined && args.statusDetails === undefined
+          ? getPlayerStatusUpdatedAt(existing)
+          : args.statusDetails?.updatedAt ?? now,
       jerseyNumber: args.jerseyNumber,
       updatedAt: now,
     };
@@ -10463,20 +10629,336 @@ export const cancelMyChip = mutation({
   handler: async (ctx, args) => changeMyChip(ctx, args, true),
 });
 
+async function validateFantasyRoster(
+  ctx: MutationCtx,
+  season: Doc<"fantasySeasons">,
+  picks: (typeof fantasySquadPickValidator.type)[],
+) {
+  if (picks.length !== season.squadSize) {
+    throw new Error(`Squad must contain ${season.squadSize} players.`);
+  }
+
+  const expectedSlots = new Set(
+    Array.from({ length: season.squadSize }, (_, index) => index + 1),
+  );
+  const slotSet = new Set<number>();
+  const playerIdSet = new Set<string>();
+
+  for (const pick of picks) {
+    if (
+      !Number.isInteger(pick.rosterSlot) ||
+      !expectedSlots.has(pick.rosterSlot)
+    ) {
+      throw new Error("Некорректный слот состава.");
+    }
+    if (slotSet.has(pick.rosterSlot)) {
+      throw new Error("Один слот состава заполнен дважды.");
+    }
+    if (playerIdSet.has(pick.playerId)) {
+      throw new Error("A player cannot be selected twice.");
+    }
+    slotSet.add(pick.rosterSlot);
+    playerIdSet.add(pick.playerId);
+  }
+
+  const players = await Promise.all(
+    picks.map((pick) => ctx.db.get(pick.playerId)),
+  );
+  const detailedPicks = picks.map((pick, index) => {
+    const player = players[index];
+    const squadRole = getSquadRoleForRosterSlot(pick.rosterSlot);
+    if (!player || player.seasonId !== season._id) {
+      throw new Error("The squad contains a player from another season.");
+    }
+    return {
+      ...pick,
+      isStarter: squadRole === "starter",
+      isCaptain: pick.isCaptain,
+      isViceCaptain: pick.isViceCaptain,
+      player,
+      position: toPublicFantasyPlayerPosition(player.position),
+      squadRole,
+    };
+  });
+
+  const starters = detailedPicks.filter(
+    (pick) => pick.squadRole === "starter",
+  );
+  const bench = detailedPicks.filter((pick) => pick.squadRole === "bench");
+  const reserve = detailedPicks.filter(
+    (pick) => pick.squadRole === "reserve",
+  );
+  const totalGoalkeepers = detailedPicks.filter(
+    (pick) => pick.position === "goalkeeper",
+  ).length;
+  const totalUniversals = detailedPicks.filter(
+    (pick) => pick.position === "universal",
+  ).length;
+  const starterGoalkeepers = starters.filter(
+    (pick) => pick.position === "goalkeeper",
+  ).length;
+  const starterUniversals = starters.filter(
+    (pick) => pick.position === "universal",
+  ).length;
+  const benchGoalkeepers = bench.filter(
+    (pick) => pick.position === "goalkeeper",
+  ).length;
+  const benchUniversals = bench.filter(
+    (pick) => pick.position === "universal",
+  ).length;
+  const reserveGoalkeepers = reserve.filter(
+    (pick) => pick.position === "goalkeeper",
+  ).length;
+  const reserveUniversals = reserve.filter(
+    (pick) => pick.position === "universal",
+  ).length;
+
+  if (
+    starters.length !== season.startingSlots ||
+    starterGoalkeepers !== FANTASY_GOALKEEPERS_PER_STARTING_GROUP ||
+    starterUniversals !== FANTASY_UNIVERSALS_PER_STARTING_GROUP
+  ) {
+    throw new Error("В основе должны быть 1 вратарь и 4 универсала.");
+  }
+  if (
+    bench.length !== FANTASY_ACTIVE_SLOTS - FANTASY_STARTING_SLOTS ||
+    benchGoalkeepers !== FANTASY_GOALKEEPERS_PER_BENCH_GROUP ||
+    benchUniversals !== FANTASY_UNIVERSALS_PER_BENCH_GROUP
+  ) {
+    throw new Error("Во второй четверке должны быть 4 универсала.");
+  }
+  if (
+    reserve.length !== season.squadSize - FANTASY_ACTIVE_SLOTS ||
+    reserveGoalkeepers !== FANTASY_GOALKEEPERS_PER_RESERVE_GROUP ||
+    reserveUniversals !== FANTASY_UNIVERSALS_PER_RESERVE_GROUP
+  ) {
+    throw new Error("В резерве должны быть 1 вратарь и 2 универсала.");
+  }
+  if (
+    totalGoalkeepers !== FANTASY_GOALKEEPERS_PER_SQUAD ||
+    totalUniversals !== FANTASY_UNIVERSALS_PER_SQUAD
+  ) {
+    throw new Error("В составе должны быть 2 вратаря и 10 универсалов.");
+  }
+
+  const captainPicks = detailedPicks.filter((pick) => pick.isCaptain);
+  const viceCaptainPicks = detailedPicks.filter((pick) => pick.isViceCaptain);
+  if (captainPicks.length !== 1) {
+    throw new Error("Выберите одного капитана.");
+  }
+  if (viceCaptainPicks.length !== 1) {
+    throw new Error("Выберите одного вице-капитана.");
+  }
+  if (captainPicks[0].rosterSlot === viceCaptainPicks[0].rosterSlot) {
+    throw new Error("Captain and vice captain must be different players.");
+  }
+  if (
+    captainPicks[0].squadRole === "reserve" ||
+    viceCaptainPicks[0].squadRole === "reserve"
+  ) {
+    throw new Error(
+      "Капитана и вице-капитана можно выбрать только из основы или второй четверки.",
+    );
+  }
+
+  const clubCounts = new Map<
+    Id<"fantasyClubs">,
+    { clubId: Id<"fantasyClubs">; count: number }
+  >();
+  for (const pick of detailedPicks) {
+    if (!pick.player.clubId) continue;
+
+    const current = clubCounts.get(pick.player.clubId) ?? {
+      clubId: pick.player.clubId,
+      count: 0,
+    };
+    clubCounts.set(pick.player.clubId, {
+      clubId: pick.player.clubId,
+      count: current.count + 1,
+    });
+  }
+
+  const clubLimitViolation = Array.from(clubCounts.values()).find(
+    (club) => club.count > FANTASY_MAX_PLAYERS_PER_CLUB,
+  );
+  if (clubLimitViolation) {
+    const club = await ctx.db.get(clubLimitViolation.clubId);
+    throw new Error(
+      `Maximum ${FANTASY_MAX_PLAYERS_PER_CLUB} players from ${club?.name ?? "one club"}.`,
+    );
+  }
+
+  const totalPrice = roundFantasyMoney(
+    detailedPicks.reduce((sum, pick) => sum + pick.player.price, 0),
+  );
+
+  return { detailedPicks, totalPrice };
+}
+
+function getEditableChallengeGameweek(
+  season: Doc<"fantasySeasons">,
+  gameweeks: Doc<"fantasyGameweeks">[],
+  now: number,
+) {
+  if (season.status !== "active") return null;
+  const candidate = findCurrentGameweekFromList(season, gameweeks, now);
+  return candidate && isGameweekEditableForFantasy(candidate, now)
+    ? candidate
+    : null;
+}
+
+export const gameweekChallenge = query({
+  args: {
+    seasonSlug: v.string(),
+    gameweekId: v.optional(v.id("fantasyGameweeks")),
+  },
+  handler: async (ctx, args) => {
+    const viewer = await getCurrentAdmin(ctx);
+    if (!viewer?.user) return null;
+    const season = await getSeason(ctx, args.seasonSlug);
+    if (!season) return null;
+    const userId = viewer.user._id;
+    const gameweeks = await getSeasonGameweeks(ctx, season._id);
+    const editable = getEditableChallengeGameweek(
+      season,
+      gameweeks,
+      Date.now(),
+    );
+    const visible = gameweeks.filter(
+      (week) =>
+        week._id === editable?._id ||
+        week.status === "open" ||
+        week.status === "locked" ||
+        week.status === "live" ||
+        week.status === "completed",
+    );
+    const selected =
+      visible.find((week) => week._id === args.gameweekId) ??
+      editable ??
+      visible.at(-1);
+    const [entry, standings] = selected
+      ? await Promise.all([
+          getChallengeEntry(ctx, userId, selected._id),
+          selected.status === "completed"
+            ? getChallengeStandings(ctx, selected._id)
+            : [],
+        ])
+      : [null, []];
+
+    return {
+      budget: season.budget,
+      gameweeks: visible.map(({ _id, number }) => ({ id: _id, number })),
+      selected: selected
+        ? {
+            id: selected._id,
+            number: selected.number,
+            deadlineAt: selected.deadlineAt ?? null,
+            completed: selected.status === "completed",
+            editable: selected._id === editable?._id,
+          }
+        : null,
+      entry:
+        entry && selected
+          ? {
+              picks: entry.picks,
+              cost: entry.cost,
+              budget: entry.budget,
+              updatedAt: entry.updatedAt,
+              onTime: challengeEntryWasOnTime(entry, selected),
+            }
+          : null,
+      standings: standings.map((row) => ({
+        id: row.entryId,
+        managerName: row.managerName,
+        place: row.place,
+        points: row.points,
+        isMine: row.userId === userId,
+      })),
+    };
+  },
+});
+
+export const saveGameweekChallenge = mutation({
+  args: {
+    seasonSlug: v.string(),
+    gameweekId: v.id("fantasyGameweeks"),
+    picks: v.array(fantasySquadPickValidator),
+  },
+  handler: async (ctx, args) => {
+    const { user } = await requireAdmin(ctx);
+    if (!user) throw new ConvexError("league.challenge.saveFailed");
+    const season = await requireExistingSeason(ctx, args.seasonSlug);
+    const now = Date.now();
+    const gameweeks = await getSeasonGameweeks(ctx, season._id);
+    const gameweek = getEditableChallengeGameweek(season, gameweeks, now);
+    if (!gameweek || gameweek._id !== args.gameweekId) {
+      throw new ConvexError("league.challenge.deadlinePassed");
+    }
+
+    const { detailedPicks, totalPrice } = await validateFantasyRoster(
+      ctx,
+      season,
+      args.picks,
+    );
+    if (totalPrice > season.budget)
+      throw new ConvexError("team.builder.budgetExceeded");
+    const picks = detailedPicks
+      .map(
+        ({
+          player,
+          playerId,
+          rosterSlot,
+          squadRole,
+          position,
+          isCaptain,
+          isViceCaptain,
+        }) => {
+          if (!player.clubId || player.status === "left")
+            throw new ConvexError("league.challenge.playerUnavailable");
+          return {
+            playerId,
+            rosterSlot,
+            squadRole,
+            position,
+            isCaptain,
+            isViceCaptain,
+            clubId: player.clubId,
+            displayName: player.displayName,
+            firstName: player.firstName,
+            lastName: player.lastName,
+            price: player.price,
+          };
+        },
+      )
+      .sort((a, b) => a.rosterSlot - b.rosterSlot);
+    const existing = await getChallengeEntry(ctx, user._id, gameweek._id);
+    const payload = {
+      managerName: user.name,
+      cost: totalPrice,
+      budget: season.budget,
+      updatedAt: now,
+      picks,
+    };
+    if (existing) {
+      await ctx.db.patch(existing._id, payload);
+      return { id: existing._id };
+    }
+    const id = await ctx.db.insert("fantasyChallengeEntries", {
+      ...payload,
+      seasonId: season._id,
+      gameweekId: gameweek._id,
+      userId: user._id,
+    });
+    return { id };
+  },
+});
+
 export const saveMyTeam = mutation({
   args: {
     seasonSlug: v.optional(v.string()),
     expectedGameweekId: v.optional(v.id("fantasyGameweeks")),
     name: v.string(),
-    picks: v.array(
-      v.object({
-        playerId: v.id("fantasyPlayers"),
-        rosterSlot: v.number(),
-        isStarter: v.boolean(),
-        isCaptain: v.boolean(),
-        isViceCaptain: v.boolean(),
-      }),
-    ),
+    picks: v.array(fantasySquadPickValidator),
   },
   handler: async (ctx, args) => {
     const { user } = await getCurrentUser(ctx);
@@ -10501,163 +10983,7 @@ export const saveMyTeam = mutation({
       throw new Error("Введите название команды.");
     }
 
-    if (args.picks.length !== season.squadSize) {
-      throw new Error(`Squad must contain ${season.squadSize} players.`);
-    }
-
-    const expectedSlots = new Set(
-      Array.from({ length: season.squadSize }, (_, index) => index + 1),
-    );
-    const slotSet = new Set<number>();
-    const playerIdSet = new Set<string>();
-
-    for (const pick of args.picks) {
-      if (
-        !Number.isInteger(pick.rosterSlot) ||
-        !expectedSlots.has(pick.rosterSlot)
-      ) {
-        throw new Error("Некорректный слот состава.");
-      }
-      if (slotSet.has(pick.rosterSlot)) {
-        throw new Error("Один слот состава заполнен дважды.");
-      }
-      if (playerIdSet.has(pick.playerId)) {
-        throw new Error("A player cannot be selected twice.");
-      }
-      slotSet.add(pick.rosterSlot);
-      playerIdSet.add(pick.playerId);
-    }
-
-    const players = await Promise.all(
-      args.picks.map((pick) => ctx.db.get(pick.playerId)),
-    );
-    const detailedPicks = args.picks.map((pick, index) => {
-      const player = players[index];
-      const squadRole = getSquadRoleForRosterSlot(pick.rosterSlot);
-      if (!player || player.seasonId !== season._id) {
-        throw new Error("The squad contains a player from another season.");
-      }
-      return {
-        ...pick,
-        isStarter: squadRole === "starter",
-        isCaptain: pick.isCaptain,
-        isViceCaptain: pick.isViceCaptain,
-        player,
-        position: toPublicFantasyPlayerPosition(player.position),
-        squadRole,
-      };
-    });
-
-    const starters = detailedPicks.filter(
-      (pick) => pick.squadRole === "starter",
-    );
-    const bench = detailedPicks.filter((pick) => pick.squadRole === "bench");
-    const reserve = detailedPicks.filter(
-      (pick) => pick.squadRole === "reserve",
-    );
-    const totalGoalkeepers = detailedPicks.filter(
-      (pick) => pick.position === "goalkeeper",
-    ).length;
-    const totalUniversals = detailedPicks.filter(
-      (pick) => pick.position === "universal",
-    ).length;
-    const starterGoalkeepers = starters.filter(
-      (pick) => pick.position === "goalkeeper",
-    ).length;
-    const starterUniversals = starters.filter(
-      (pick) => pick.position === "universal",
-    ).length;
-    const benchGoalkeepers = bench.filter(
-      (pick) => pick.position === "goalkeeper",
-    ).length;
-    const benchUniversals = bench.filter(
-      (pick) => pick.position === "universal",
-    ).length;
-    const reserveGoalkeepers = reserve.filter(
-      (pick) => pick.position === "goalkeeper",
-    ).length;
-    const reserveUniversals = reserve.filter(
-      (pick) => pick.position === "universal",
-    ).length;
-
-    if (
-      starters.length !== season.startingSlots ||
-      starterGoalkeepers !== FANTASY_GOALKEEPERS_PER_STARTING_GROUP ||
-      starterUniversals !== FANTASY_UNIVERSALS_PER_STARTING_GROUP
-    ) {
-      throw new Error("В основе должны быть 1 вратарь и 4 универсала.");
-    }
-    if (
-      bench.length !== FANTASY_ACTIVE_SLOTS - FANTASY_STARTING_SLOTS ||
-      benchGoalkeepers !== FANTASY_GOALKEEPERS_PER_BENCH_GROUP ||
-      benchUniversals !== FANTASY_UNIVERSALS_PER_BENCH_GROUP
-    ) {
-      throw new Error("Во второй четверке должны быть 4 универсала.");
-    }
-    if (
-      reserve.length !== season.squadSize - FANTASY_ACTIVE_SLOTS ||
-      reserveGoalkeepers !== FANTASY_GOALKEEPERS_PER_RESERVE_GROUP ||
-      reserveUniversals !== FANTASY_UNIVERSALS_PER_RESERVE_GROUP
-    ) {
-      throw new Error("В резерве должны быть 1 вратарь и 2 универсала.");
-    }
-    if (
-      totalGoalkeepers !== FANTASY_GOALKEEPERS_PER_SQUAD ||
-      totalUniversals !== FANTASY_UNIVERSALS_PER_SQUAD
-    ) {
-      throw new Error("В составе должны быть 2 вратаря и 10 универсалов.");
-    }
-
-    const captainPicks = detailedPicks.filter((pick) => pick.isCaptain);
-    const viceCaptainPicks = detailedPicks.filter((pick) => pick.isViceCaptain);
-    if (captainPicks.length !== 1) {
-      throw new Error("Выберите одного капитана.");
-    }
-    if (viceCaptainPicks.length !== 1) {
-      throw new Error("Выберите одного вице-капитана.");
-    }
-    if (captainPicks[0].rosterSlot === viceCaptainPicks[0].rosterSlot) {
-      throw new Error("Captain and vice captain must be different players.");
-    }
-    if (
-      captainPicks[0].squadRole === "reserve" ||
-      viceCaptainPicks[0].squadRole === "reserve"
-    ) {
-      throw new Error(
-        "Капитана и вице-капитана можно выбрать только из основы или второй четверки.",
-      );
-    }
-
-    const clubCounts = new Map<
-      Id<"fantasyClubs">,
-      { clubId: Id<"fantasyClubs">; count: number }
-    >();
-    for (const pick of detailedPicks) {
-      if (!pick.player.clubId) continue;
-
-      const current = clubCounts.get(pick.player.clubId) ?? {
-        clubId: pick.player.clubId,
-        count: 0,
-      };
-      clubCounts.set(pick.player.clubId, {
-        clubId: pick.player.clubId,
-        count: current.count + 1,
-      });
-    }
-
-    const clubLimitViolation = Array.from(clubCounts.values()).find(
-      (club) => club.count > FANTASY_MAX_PLAYERS_PER_CLUB,
-    );
-    if (clubLimitViolation) {
-      const club = await ctx.db.get(clubLimitViolation.clubId);
-      throw new Error(
-        `Maximum ${FANTASY_MAX_PLAYERS_PER_CLUB} players from ${club?.name ?? "one club"}.`,
-      );
-    }
-
-    const totalPrice = roundFantasyMoney(
-      detailedPicks.reduce((sum, pick) => sum + pick.player.price, 0),
-    );
+    const { detailedPicks, totalPrice } = await validateFantasyRoster(ctx, season, args.picks);
 
     const existing = await ctx.db
       .query("fantasyTeams")

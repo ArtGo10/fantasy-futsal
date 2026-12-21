@@ -50,6 +50,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import type { LanguageCode, TranslationKey } from "../../../i18n/translations";
 import { api } from "../../../lib/convexApi";
 import { styles } from "../../../styles";
+import { SQUAD_SLOT_DEFINITIONS, type SquadSlotDefinition } from "../utils/squadSlots";
 import { colors } from "../../../theme/tokens";
 import {
   FANTASY_STATIC_IMAGE_PROPS,
@@ -305,14 +306,6 @@ type FantasyTeam =
   | null
   | undefined;
 
-type SquadSlotDefinition = {
-  isStarter: boolean;
-  order: number;
-  position: PlayerPosition;
-  rosterSlot: number;
-  squadRole: "starter" | "bench" | "reserve";
-};
-
 type DraftPicks = Record<number, FantasyPlayer | null>;
 type RemovedTransferPlayers = Record<number, FantasyPlayer>;
 type TransferChange = {
@@ -524,93 +517,6 @@ const SQUAD_ROLE_LABEL_KEYS: Record<
   reserve: "team.role.reserve",
   starter: "team.role.starter",
 };
-
-const SQUAD_SLOT_DEFINITIONS: SquadSlotDefinition[] = [
-  {
-    isStarter: true,
-    order: 1,
-    position: "universal",
-    rosterSlot: 1,
-    squadRole: "starter",
-  },
-  {
-    isStarter: true,
-    order: 2,
-    position: "universal",
-    rosterSlot: 2,
-    squadRole: "starter",
-  },
-  {
-    isStarter: true,
-    order: 3,
-    position: "universal",
-    rosterSlot: 3,
-    squadRole: "starter",
-  },
-  {
-    isStarter: true,
-    order: 4,
-    position: "universal",
-    rosterSlot: 4,
-    squadRole: "starter",
-  },
-  {
-    isStarter: true,
-    order: 1,
-    position: "goalkeeper",
-    rosterSlot: 5,
-    squadRole: "starter",
-  },
-  {
-    isStarter: false,
-    order: 1,
-    position: "universal",
-    rosterSlot: 6,
-    squadRole: "bench",
-  },
-  {
-    isStarter: false,
-    order: 2,
-    position: "universal",
-    rosterSlot: 7,
-    squadRole: "bench",
-  },
-  {
-    isStarter: false,
-    order: 3,
-    position: "universal",
-    rosterSlot: 8,
-    squadRole: "bench",
-  },
-  {
-    isStarter: false,
-    order: 4,
-    position: "universal",
-    rosterSlot: 9,
-    squadRole: "bench",
-  },
-  {
-    isStarter: false,
-    order: 1,
-    position: "goalkeeper",
-    rosterSlot: 10,
-    squadRole: "reserve",
-  },
-  {
-    isStarter: false,
-    order: 1,
-    position: "universal",
-    rosterSlot: 11,
-    squadRole: "reserve",
-  },
-  {
-    isStarter: false,
-    order: 2,
-    position: "universal",
-    rosterSlot: 12,
-    squadRole: "reserve",
-  },
-];
 
 const SQUAD_SLOT_NUMBERS = new Set(
   SQUAD_SLOT_DEFINITIONS.map((slot) => slot.rosterSlot),

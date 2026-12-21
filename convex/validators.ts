@@ -95,6 +95,46 @@ export const fantasyPlayerPositionValidator = v.union(
   v.literal("goalkeeper"),
   v.literal("universal"),
 );
+export const fantasySquadRoleValidator = v.union(
+  v.literal("starter"),
+  v.literal("bench"),
+  v.literal("reserve"),
+);
+
+export const fantasySquadPickValidator = v.object({
+  playerId: v.id("fantasyPlayers"),
+  rosterSlot: v.number(),
+  isStarter: v.boolean(),
+  isCaptain: v.boolean(),
+  isViceCaptain: v.boolean(),
+});
+
+export const gameweekMarketPlayerValidator = v.object({
+  id: v.id("fantasyPlayers"),
+  clubId: v.id("fantasyClubs"),
+  position: fantasyPlayerPositionValidator,
+  price: v.number(),
+});
+
+export const bestGameweekSquadValidator = v.object({
+  budget: v.number(),
+  cost: v.number(),
+  points: v.number(),
+  estimated: v.boolean(),
+  picks: v.array(v.object({
+    id: v.id("fantasyPlayers"),
+    clubId: v.id("fantasyClubs"),
+    displayName: v.string(),
+    firstName: v.union(v.string(), v.null()),
+    lastName: v.string(),
+    position: fantasyPlayerPositionValidator,
+    role: fantasySquadRoleValidator,
+    price: v.number(),
+    points: v.number(),
+    isCaptain: v.boolean(),
+    isViceCaptain: v.boolean(),
+  })),
+});
 export const fantasyPlayerStoragePositionValidator = v.union(
   v.literal("goalkeeper"),
   v.literal("fixo"),
@@ -118,11 +158,6 @@ export const fantasyPlayerStatusDetailsValidator = v.object({
   messageUk: v.optional(v.string()),
   updatedAt: v.optional(v.number()),
 });
-export const fantasySquadRoleValidator = v.union(
-  v.literal("starter"),
-  v.literal("bench"),
-  v.literal("reserve"),
-);
 export const fantasyFixtureEventTypeValidator = v.union(
   v.literal("goal"),
   v.literal("assist"),

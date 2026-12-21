@@ -7,6 +7,30 @@ const DEFAULT_NOTIFICATION_CHANNEL_ID = "default";
 
 type UpsertExpoPushToken = (args: { platform?: string; token: string }) => Promise<unknown>;
 
+export type TeamOfGameweekNotificationTarget = { gameweekId: string; seasonSlug: string };
+
+export function getTeamOfGameweekNotificationTarget(data: unknown): TeamOfGameweekNotificationTarget | null {
+  if (!data || typeof data !== "object") return null;
+  const { kind, gameweekId, seasonSlug } = data as Partial<TeamOfGameweekNotificationTarget> & { kind?: unknown };
+  return kind === "team_of_gameweek" && typeof gameweekId === "string" && gameweekId
+    && typeof seasonSlug === "string" && seasonSlug ? { gameweekId, seasonSlug } : null;
+}
+
+export function useTeamOfGameweekPushResponse(open: (target: TeamOfGameweekNotificationTarget) => void) {
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const handle = (response: Notifications.NotificationResponse | null) => {
+      const target = getTeamOfGameweekNotificationTarget(response?.notification.request.content.data);
+      if (!target) return;
+      open(target);
+      Notifications.clearLastNotificationResponse();
+    };
+    const subscription = Notifications.addNotificationResponseReceivedListener(handle);
+    handle(Notifications.getLastNotificationResponse());
+    return () => subscription.remove();
+  }, [open]);
+}
+
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldPlaySound: false,

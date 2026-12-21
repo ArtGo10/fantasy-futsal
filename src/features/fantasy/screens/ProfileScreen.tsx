@@ -350,12 +350,33 @@ function parseRequiredAdminNumber(value: string, fieldName: string) {
   return parsed;
 }
 
-function getFixtureClubIdBySide(
-  fixture: FantasyFixture | null,
-  side: AdminFixtureSide,
+function getAdminFixturePlayers(
+  players: FantasyPlayer[] | undefined,
+  clubId: FantasyFixture["homeClubId"] | undefined,
+  language: LanguageCode,
 ) {
-  if (!fixture) return null;
-  return side === "home" ? fixture.homeClubId : fixture.awayClubId;
+  if (!players || !clubId) return [];
+
+  const { compare } = new Intl.Collator(language);
+  return players
+    .filter((player) => player.clubId === clubId)
+    .sort(
+      (a, b) =>
+        compare(
+          a.lastName.trim() || a.displayName,
+          b.lastName.trim() || b.displayName,
+        ) ||
+        compare(a.firstName ?? "", b.firstName ?? "") ||
+        compare(a.displayName, b.displayName),
+    );
+}
+
+function formatAdminFixturePlayerName(player: FantasyPlayer) {
+  const lastName = player.lastName.trim();
+  if (!lastName) return player.displayName;
+
+  const [firstInitial] = Array.from(player.firstName?.trim() ?? "");
+  return firstInitial ? `${firstInitial}. ${lastName}` : lastName;
 }
 
 function createAdminPlayerForm(player?: FantasyPlayer | null) {
@@ -614,25 +635,15 @@ export function ProfileScreen({
   );
   const selectedAdminFixtureForForm =
     selectedFixtureDetails?.fixture ?? selectedAdminFixture;
-  const getAdminFixturePlayersBySide = (side: AdminFixtureSide) => {
-    const clubId = getFixtureClubIdBySide(selectedAdminFixtureForForm, side);
-    if (!clubId) return [];
-
-    return [...(players ?? [])]
-      .filter((player) => player.clubId === clubId)
-      .sort(
-        (a, b) =>
-          (a.jerseyNumber ?? 999) - (b.jerseyNumber ?? 999) ||
-          a.displayName.localeCompare(b.displayName),
-      );
-  };
+  const homeClubId = selectedAdminFixtureForForm?.homeClubId;
+  const awayClubId = selectedAdminFixtureForForm?.awayClubId;
   const adminHomeFixturePlayers = useMemo(
-    () => getAdminFixturePlayersBySide("home"),
-    [players, selectedAdminFixtureForForm?.homeClubId],
+    () => getAdminFixturePlayers(players, homeClubId, language),
+    [players, homeClubId, language],
   );
   const adminAwayFixturePlayers = useMemo(
-    () => getAdminFixturePlayersBySide("away"),
-    [players, selectedAdminFixtureForForm?.awayClubId],
+    () => getAdminFixturePlayers(players, awayClubId, language),
+    [players, awayClubId, language],
   );
 
   useEffect(() => {
@@ -1160,8 +1171,12 @@ export function ProfileScreen({
     return (
       <View key={player.id} style={styles.adminFixtureSheetRow}>
         <View style={styles.adminFixtureSheetPlayerCell}>
-          <Text numberOfLines={1} style={styles.adminEventRowTitle}>
-            {player.displayName}
+          <Text
+            accessibilityLabel={player.displayName}
+            numberOfLines={2}
+            style={styles.adminEventRowTitle}
+          >
+            {formatAdminFixturePlayerName(player)}
           </Text>
           <Text style={styles.adminEventRowMeta}>
             {player.position === "goalkeeper"

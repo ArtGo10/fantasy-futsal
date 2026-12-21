@@ -21,6 +21,7 @@ import type * as http from "../http.js";
 import type * as notificationInternals from "../notificationInternals.js";
 import type * as notifications from "../notifications.js";
 import type * as playerProfileStats from "../playerProfileStats.js";
+import type * as teamOfGameweek from "../teamOfGameweek.js";
 import type * as users from "../users.js";
 import type * as validators from "../validators.js";
 
@@ -44,6 +45,7 @@ declare const fullApi: ApiFromModules<{
   notificationInternals: typeof notificationInternals;
   notifications: typeof notifications;
   playerProfileStats: typeof playerProfileStats;
+  teamOfGameweek: typeof teamOfGameweek;
   users: typeof users;
   validators: typeof validators;
 }>;
