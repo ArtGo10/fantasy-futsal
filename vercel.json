@@ -22,6 +22,10 @@
   ],
   "rewrites": [
     {
+      "source": "/filthy-animal",
+      "destination": "/filthy-animal/index.html"
+    },
+    {
       "source": "/slavon",
       "destination": "/slavon/index.html"
     },

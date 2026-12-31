@@ -1,0 +1,188 @@
+{
+  "sources": [
+    "context/clips/01-angels-with-filthy-souls-context.mp4",
+    "context/clips/02-angels-with-even-filthier-souls-context.mp4"
+  ],
+  "clips": [
+    {
+      "id": "knock",
+      "scene": 1,
+      "start": 1.2,
+      "end": 3.56,
+      "description": "Стук в дверь и вопрос, кто пришёл",
+      "crop": "240:180:'110+99*pow(max(0,1-t/2.5),2)':'92-4*t'",
+      "gainDb": 7.4
+    },
+    {
+      "id": "halt",
+      "scene": 2,
+      "start": 28.42,
+      "end": 30.36,
+      "description": "Остановить незваного гостя",
+      "crop": "376:282:530:192",
+      "gainDb": -1.1
+    },
+    {
+      "id": "recognized",
+      "scene": 2,
+      "start": 32.89,
+      "end": 34.54,
+      "description": "Узнал посетителя",
+      "crop": "376:282:530:192",
+      "gainDb": 2.3
+    },
+    {
+      "id": "scent",
+      "scene": 2,
+      "start": 34.62,
+      "end": 35.90,
+      "description": "Узнал по запаху",
+      "crop": "376:282:530:192",
+      "gainDb": -0.1
+    },
+    {
+      "id": "alibi",
+      "scene": 2,
+      "start": 47.02,
+      "end": 49.47,
+      "description": "Проверка вчерашнего алиби",
+      "crop": "376:282:530:192",
+      "gainDb": 0.4
+    },
+    {
+      "id": "excuses",
+      "scene": 2,
+      "start": 61.24,
+      "end": 62.34,
+      "description": "Отказ принять оправдание",
+      "crop": "576:432:494:108",
+      "gainDb": 4.0
+    },
+    {
+      "id": "price",
+      "scene": 1,
+      "start": 22.36,
+      "end": 24.06,
+      "description": "Вопрос о сумме",
+      "crop": "544:408:346:136",
+      "gainDb": -0.4
+    },
+    {
+      "id": "ten",
+      "scene": 1,
+      "start": 44.54,
+      "end": 47.15,
+      "description": "Ультиматум до десяти",
+      "crop": "720:540:266:86",
+      "gainDb": 1.1
+    },
+    {
+      "id": "love",
+      "scene": 2,
+      "start": 85.2,
+      "end": 87.84,
+      "description": "Требование признаться в любви",
+      "crop": "376:282:530:192",
+      "gainDb": -2.5
+    },
+    {
+      "id": "better",
+      "scene": 2,
+      "start": 91.0,
+      "end": 92.9,
+      "description": "Просьба постараться ещё",
+      "crop": "584:438:440:104",
+      "gainDb": -0.9
+    },
+    {
+      "id": "believe",
+      "scene": 2,
+      "start": 76.77,
+      "end": 78.15,
+      "description": "Короткое одобрение",
+      "crop": "376:282:530:192",
+      "gainDb": 4.2
+    },
+    {
+      "id": "tommy",
+      "scene": 2,
+      "start": 78.28,
+      "end": 79.92,
+      "description": "Внезапная оговорка про автомат",
+      "crop": "376:282:530:192",
+      "gainDb": -2.3
+    },
+    {
+      "id": "three",
+      "scene": 2,
+      "start": 106.18,
+      "end": 108.97,
+      "description": "Предупреждение о счёте до трёх",
+      "crop": "900:676:302:22",
+      "gainDb": -0.7
+    },
+    {
+      "id": "one",
+      "scene": 2,
+      "start": 118.19,
+      "end": 119.23,
+      "description": "Первый удар отсчёта",
+      "crop": "376:282:530:192",
+      "gainDb": -1.1
+    },
+    {
+      "id": "two",
+      "scene": 2,
+      "start": 120.39,
+      "end": 121.43,
+      "description": "Второй удар отсчёта",
+      "crop": "584:438:440:104",
+      "gainDb": -2.9
+    },
+    {
+      "id": "laugh",
+      "scene": 1,
+      "start": 71.47,
+      "end": 73.66,
+      "description": "Злорадный смех",
+      "crop": "920:690:160:16",
+      "gainDb": -1.1
+    },
+    {
+      "id": "convinced",
+      "scene": 2,
+      "start": 99.73,
+      "end": 103.19,
+      "description": "Сомнение и окончательное одобрение",
+      "crop": "584:438:440:104",
+      "gainDb": 2.2
+    },
+    {
+      "id": "change",
+      "scene": 1,
+      "start": 74.88,
+      "end": 77.78,
+      "description": "Оставить сдачу",
+      "crop": "920:690:160:16",
+      "gainDb": 1.5
+    },
+    {
+      "id": "christmas",
+      "scene": 2,
+      "start": 131.79,
+      "end": 134.6,
+      "description": "Поздравление с Рождеством",
+      "crop": "584:438:440:104",
+      "gainDb": -0.1
+    },
+    {
+      "id": "new-year",
+      "scene": 2,
+      "start": 136.82,
+      "end": 139.24,
+      "description": "Поздравление с Новым годом",
+      "crop": "900:676:302:22",
+      "gainDb": -3.8
+    }
+  ]
+}
