@@ -111,6 +111,35 @@ async function verifyClerkWebhook(request: Request, payload: string) {
 
 const http = httpRouter();
 
+// Only the final form submits here. Never fetch the gift or return it in page data.
+http.route({
+  path: "/slavon/gift",
+  method: "POST",
+  handler: httpAction(async (_ctx, request) => {
+    const headers = {
+      "cache-control": "private, no-store",
+      "referrer-policy": "no-referrer",
+      "x-robots-tag": "noindex, nofollow",
+    };
+    const origin = request.headers.get("origin");
+    const mode = request.headers.get("sec-fetch-mode");
+    if (
+      (origin !== "https://www.fantasyfutsal.app" && origin !== "https://fantasyfutsal.app") ||
+      (mode && mode !== "navigate") ||
+      request.headers.get("content-type")?.split(";")[0] !== "application/x-www-form-urlencoded" ||
+      (await request.text()) !== "action=claim"
+    ) {
+      return new Response("Открой подарок в конце квеста.", { status: 403, headers });
+    }
+
+    const gift = process.env.SLAVON_STEAM_GIFT_URL?.trim();
+    if (!gift || !/^https:\/\/store\.steampowered\.com\/account\/ackgift\/[a-zA-Z0-9]+(?:\?[^\s#]*)?$/.test(gift)) {
+      return new Response("Не вышло открыть подарок. Тём, глянь ссылку.", { status: 503, headers });
+    }
+    return new Response(null, { status: 303, headers: { ...headers, location: gift } });
+  }),
+});
+
 http.route({
   path: "/clerk/webhooks",
   method: "POST",

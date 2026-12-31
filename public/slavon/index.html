@@ -1,11 +1,66 @@
 <!doctype html>
-<html>
+<html lang="ru">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="robots" content="noindex, nofollow" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta name="theme-color" content="#0c0c0c" />
+    <meta name="referrer" content="strict-origin" />
+    <base href="/slavon/" />
+    <title>Дело №27 · Славон</title>
     <link rel="icon" href="data:," />
-    <title></title>
+    <link rel="stylesheet" href="case.css" />
+    <link rel="preload" href="assets/folder.webp" as="image" />
+    <script type="module" src="case.js"></script>
   </head>
-  <body></body>
+  <body>
+    <svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <symbol id="ball" viewBox="0 0 40 40">
+          <circle cx="20" cy="20" r="18" stroke="currentColor" stroke-width="2" fill="none"/>
+          <path fill="currentColor" d="M20 12 28 18 25 27 15 27 12 18ZM5 10 11 6 17 6 20 2 13 3ZM23 6 29 6 35 10 27 3 20 2ZM3 14 8 17 8 24 4 29 2 23ZM37 14 32 17 32 24 36 29 38 23ZM10 35 16 31 24 31 30 35 20 38Z"/>
+          <path d="M20 3V13M4 15 13 18M36 15 27 18M11 35 16 26M29 35 24 26" stroke="currentColor" stroke-width="1.7" fill="none"/>
+        </symbol>
+        <path id="laurel" fill="currentColor" d="M29 52Q11 50 7 29C9 42 15 48 29 52M26 51Q20 44 21 39Q27 43 26 51M19 48Q9 45 6 47Q11 53 19 48M16 44Q11 37 15 32Q19 37 16 44M11 41Q3 39 2 33Q9 34 11 41M9 34Q7 28 12 24Q14 30 9 34M7 30Q1 26 2 20Q7 23 7 30M8 24Q6 17 13 11Q13 19 8 24"/>
+        <symbol id="crest" viewBox="0 0 64 58">
+          <use href="#laurel"/><use href="#laurel" transform="translate(64) scale(-1 1)"/>
+          <use href="#ball" x="15" y="12" width="34" height="34"/>
+          <path d="m32 0 1.8 4 4.4.4-3.4 3 .9 4.2L32 9.4l-3.7 2.2.9-4.2-3.4-3 4.4-.4Z" fill="currentColor"/>
+          <path d="m22 54 19-6m1 6-19-6" stroke="currentColor" stroke-width="1.8"/>
+        </symbol>
+        <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12H21M14 5l7 7-7 7"/></symbol>
+        <symbol id="file" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v2M3 19l3-8h17l-3 9H4Z"/></symbol>
+        <symbol id="speaker" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Z"/></symbol>
+        <symbol id="soundOn" viewBox="0 0 24 24"><use href="#speaker"/><path d="M16 8q3 4 0 8M19 5q6 7 0 14"/></symbol>
+        <symbol id="soundOff" viewBox="0 0 24 24"><use href="#speaker"/><path d="m16 10 5 5m0-5-5 5"/></symbol>
+        <symbol id="steam" viewBox="0 0 24 24"><circle cx="16" cy="8" r="5"/><circle cx="16" cy="8" r="2"/><path d="m1 11 7 3 3-5m5 4-5 4a4 4 0 0 1-8 0l-2-1m3 0 3 1"/></symbol>
+        <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3"/></symbol>
+        <symbol id="flip" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5l2 3M20 4v6h-6M20 13a8 8 0 0 1-14 5l-2-3m0 6v-6h6"/></symbol>
+        <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6"/></symbol>
+        <symbol id="reload" viewBox="0 0 24 24"><path d="M3 10A9 9 0 1 1 5 18M3 4v6h6"/></symbol>
+      </defs>
+    </svg>
+    <div class="shell">
+      <header>
+        <div class="brand"><svg aria-hidden="true"><use href="#crest"/></svg><span>Дисциплинарная<br>комиссия</span></div>
+        <button id="sound" type="button" aria-pressed="false"></button>
+      </header>
+      <main id="scene" tabindex="-1"></main>
+      <footer>
+        <button id="back" type="button"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg> Назад</button>
+        <span id="serial">SLV–027</span>
+        <span id="chapter"></span>
+      </footer>
+    </div>
+    <dialog id="enlarged" aria-label="Постер">
+      <form method="dialog"><button aria-label="Закрыть постер">×</button></form>
+      <div class="poster"><img alt="FC 27 — Slavon Edition"></div>
+    </dialog>
+    <dialog id="preview">
+      <h2>Предпросмотр</h2>
+      <p>Ты в локальной версии. Подарок открывается только на сайте.</p>
+      <form method="dialog"><button class="primary">Вернуться к подарку</button></form>
+    </dialog>
+    <noscript>Включи JavaScript, чтобы открыть дело.</noscript>
+  </body>
 </html>

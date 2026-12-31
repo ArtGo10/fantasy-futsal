@@ -26,6 +26,10 @@
       "destination": "/slavon/index.html"
     },
     {
+      "source": "/slavon/personal/:file",
+      "destination": "https://pub-f760869351544bb68232b9172812d043.r2.dev/temporary/slavon-2052c67e42ec8a9efa4fa9e3/:file"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
