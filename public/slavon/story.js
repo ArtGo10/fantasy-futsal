@@ -1,7 +1,7 @@
 export const players = [
   { name: "Артём", rating: 97, role: "СОУЧАСТНИК", skill: "Пас в пол", photo: "artemcard", back: "artem" },
   { name: "Жора", rating: 98, role: "ХОЗЯИН", skill: "Перевести удар в подушку", photo: "zhoracard", back: "zhora" },
-  { name: "Славон", rating: 99, role: "ЛЕГЕНДА", skill: "Ударить поворотам", photo: "slavoncard", back: "slavon" },
+  { name: "Славон", rating: 99, role: "ЛЕГЕНДА", skill: "Уговорить Жору на «один матч»", photo: "slavoncard", back: "slavon" },
 ];
 
 export const scores = [
