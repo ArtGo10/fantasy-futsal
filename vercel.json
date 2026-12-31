@@ -22,6 +22,10 @@
   ],
   "rewrites": [
     {
+      "source": "/slavon",
+      "destination": "/slavon/index.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
